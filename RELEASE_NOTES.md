@@ -1,3 +1,11 @@
+# TFM 0.1.12
+
+- Keep nested transparency masks and the coverage of local filter layers when reusing editable assets. A portable `.tfmasset` file stores the layer tree, pixel blocks and a preview. Existing PNG and JSON assets remain readable.
+- Place assets at the drop point or their original coordinates. Search the current library folder, edit tags and send an image search preview to References with its source.
+- Preserve alternate shortcuts during takeover. Recover bindings by menu, find commands, copy menu items and undo unsaved edits.
+- Choose Auto independently for a filter. Preview Bloom highlights or glow, adjust grain by tone, control light falloff near the edge and protect neutral colors during matching. CPU background removal now respects the thread setting.
+- Sample colors on canvas, refine mask edges and preview combined selections. Apply the result as a transparency mask while preserving the existing selection.
+
 # TFM 0.1.11
 
 - Advanced Selection moves the initial luminance calculation off the UI thread on large canvases. Replace checks the current pixels and parameters before reusing a preview mask.

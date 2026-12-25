@@ -51,7 +51,7 @@ KisConfigWidget *KisFilterGuidedColorMatch::createConfigurationWidget(QWidget *p
         if(!thumb) return QImage();
         const QRect thumbBounds=thumb->exactBounds();
         if(thumbBounds.isEmpty()) return QImage();
-        return tfm::readImage(thumb,thumbBounds).rgbSwapped();
+        return tfm::readImage(thumb,thumbBounds);
     },parent);
 }
 void KisFilterGuidedColorMatch::processImpl(KisPaintDeviceSP device,const QRect &rect,
@@ -119,8 +119,7 @@ void KisFilterGuidedColorMatch::processImpl(KisPaintDeviceSP device,const QRect 
         });
         return;
     }
-    // The current host returns native ARGB32; undo the legacy helper swap.
-    const QImage source=tfm::readImage(device,rect).rgbSwapped();
+    const QImage source=tfm::readImage(device,rect);
     if(source.isNull()) return;
     QImage output;
     QString gpuReason, gpuDevice;
@@ -148,6 +147,6 @@ void KisFilterGuidedColorMatch::processImpl(KisPaintDeviceSP device,const QRect 
         }
     }
     if(updater && updater->interrupted()) return;
-    tfm::writeImage(device,output.rgbSwapped(),rect);
+    tfm::writeImage(device,output,rect);
     if(updater) updater->setProgress(100);
 }

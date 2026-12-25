@@ -1,3 +1,4 @@
+#include "tfm_flare_documents.h"
 #include "tfm_plugin.h"
 #include "tfm_background_removal.h"
 #include "tfm_bloom.h"
@@ -21,6 +22,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QFileInfo>
+#include <QFile>
+#include <QDir>
+#include <QJsonDocument>
+#include <memory>
 #include <QFileSystemWatcher>
 #include <QTimer>
 #include <QWidget>
@@ -78,6 +83,19 @@ TfmPlugin::TfmPlugin(QObject *parent, const QVariantList &)
     : QObject(parent)
 {
     syncFilters();
+    // Filter discovery can precede resource database initialization. Wait for
+    // Krita to create its own document manager before observing its signals.
+    // KoPluginLoader releases the registration object after construction.
+    // The observer must live as long as the application.
+    auto *startup = new QTimer(qApp);
+    startup->setInterval(100);
+    connect(startup, &QTimer::timeout, startup, [startup] {
+        if (!KisPart::exists()) return;
+        startup->stop();
+        startup->deleteLater();
+        new TfmFlareDocuments(qApp);
+    });
+    startup->start();
     watchSettings();
 }
 
@@ -108,18 +126,30 @@ void TfmPlugin::watchSettings()
     if (path.isEmpty()) return;
     const QString directory = QFileInfo(path).absolutePath();
     if (directory.isEmpty()) return;
-    m_watcher = new QFileSystemWatcher(this);
-    m_debounce = new QTimer(this);
-    m_debounce->setSingleShot(true);
-    m_debounce->setInterval(250);
-    connect(m_debounce, &QTimer::timeout, this, &TfmPlugin::syncFilters);
-    const auto schedule = [this](const QString &) {
-        if (m_debounce) m_debounce->start();
+    // KoPluginLoader deletes its registration object after construction.
+    if (qApp->findChild<QFileSystemWatcher *>("tfmSettingsWatcher")) return;
+    QDir().mkpath(directory);
+    auto *watcher = new QFileSystemWatcher(qApp);
+    watcher->setObjectName("tfmSettingsWatcher");
+    auto *debounce = new QTimer(watcher);
+    debounce->setSingleShot(true);
+    debounce->setInterval(250);
+    auto previous = std::make_shared<QByteArray>();
+    const auto refresh = [watcher, path, previous] {
+        if (!watcher->files().contains(path) && QFileInfo::exists(path)) watcher->addPath(path);
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return;
+        const auto bytes = file.readAll();
+        if (bytes == *previous || !QJsonDocument::fromJson(bytes).isObject()) return;
+        *previous = bytes;
+        syncFilters();
     };
-    connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, schedule);
-    connect(m_watcher, &QFileSystemWatcher::fileChanged, this, schedule);
-    m_watcher->addPath(directory);
-    if (QFileInfo::exists(path)) m_watcher->addPath(path);
+    connect(debounce, &QTimer::timeout, watcher, refresh);
+    const auto schedule = [debounce](const QString &) { debounce->start(); };
+    connect(watcher, &QFileSystemWatcher::directoryChanged, watcher, schedule);
+    connect(watcher, &QFileSystemWatcher::fileChanged, watcher, schedule);
+    watcher->addPath(directory);
+    refresh();
 }
 
 #include "tfm_plugin.moc"

@@ -6,6 +6,11 @@
 #include <algorithm>
 #include <cmath>
 #include <QImage>
+#include <QRadioButton>
+#include <QSignalBlocker>
+#include <QPushButton>
+#include <QFormLayout>
+#include <QGridLayout>
 #include <QString>
 #include <filter/kis_filter_category_ids.h>
 #include <filter/kis_filter_configuration.h>
@@ -16,6 +21,122 @@
 #include <klocalizedstring.h>
 
 namespace {
+
+class HalationWidget final : public TfmFilterWidget
+{
+public:
+    HalationWidget(const QString &id, const QVector<TfmSlider> &sliders, QWidget *parent)
+        : TfmFilterWidget(id, sliders, parent, false, {}, {},
+                          {{"glow_color", i18n("Glow Color"), QStringLiteral("#ff4a1e")}})
+    {
+        auto *form = static_cast<QFormLayout *>(layout());
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        struct Look { QString name, color; double threshold, radius, intensity, tint; };
+        const auto addLooks = [&](int row, const QString &label, const QVector<Look> &recipes) {
+            auto *looks = new QGridLayout;
+            for (int i = 0; i < recipes.size(); ++i) {
+                const Look look = recipes[i];
+                auto *button = new QPushButton(look.name, this);
+                button->setAutoDefault(false);
+                looks->addWidget(button, i/2, i%2);
+                connect(button, &QPushButton::clicked, this, [this, look] {
+                    auto c = configuration();
+                    c->setProperty("halation_enabled", true);
+                    c->setProperty("halation_rgb", true);
+                    c->setProperty("glow_mode", "color");
+                    c->setProperty("glow_color", look.color);
+                    c->setProperty("threshold", look.threshold);
+                    c->setProperty("radius", look.radius);
+                    c->setProperty("intensity", look.intensity);
+                    c->setProperty("tint", look.tint);
+                    c->setProperty("blend", 1.);
+                    c->setProperty("quality", 48.);
+                    setConfiguration(c);
+                    emit sigConfigurationItemChanged();
+                });
+            }
+            form->insertRow(row, label, looks);
+        };
+        addLooks(0, i18n("Film halation"), {
+            {i18n("Protected negative"), "#ff642f", .87, 6, .58, .88},
+            {i18n("Daylight glint"), "#ff8943", .82, 12, 1.35, .89},
+            {i18n("Backlit window"), "#ff8148", .67, 20, 1.05, .78},
+            {i18n("Tungsten pinlight"), "#ff401a", .66, 17, 1.95, .98},
+            {i18n("Night sign"), "#ff4920", .56, 29, 2.15, .96},
+            {i18n("Overexposed headlamp"), "#ff5628", .51, 49, 2.65, .92}
+        });
+        addLooks(1, i18n("Look"), {
+            {i18n("Fine red edge"), "#ff3316", .72, 8, 1.15, .93},
+            {i18n("Tungsten amber"), "#ff991f", .58, 21, 1.5, .91},
+            {i18n("Rose neon"), "#ff578a", .55, 33, 1.55, .95},
+            {i18n("Soft pearl"), "#ffe2bd", .63, 43, 1.25, .48}
+        });
+        m_enabled = new QCheckBox(i18n("Enable halation"), this);
+        m_enabled->setChecked(true);
+        form->insertRow(2, m_enabled);
+        auto *modes = new QHBoxLayout;
+        m_color = new QRadioButton(i18n("Custom color"), this);
+        m_mix = new QRadioButton(i18n("Channel mix"), this);
+        m_color->setChecked(true);
+        modes->addWidget(m_color);
+        modes->addWidget(m_mix);
+        form->insertRow(3, i18n("Mode"), modes);
+        auto *channels = new QHBoxLayout;
+        const QStringList labels{i18n("Red"), i18n("Green"), i18n("Blue")};
+        for (const auto &label : labels) {
+            auto *box = new QCheckBox(label, this);
+            box->setChecked(true);
+            m_channels.append(box);
+            channels->addWidget(box);
+            connect(box, &QCheckBox::clicked, this, &KisConfigWidget::sigConfigurationItemChanged);
+        }
+        form->insertRow(4, i18n("Channels"), channels);
+        const auto swatch = form->takeRow(colorButton("glow_color"));
+        form->insertRow(5, swatch.labelItem->widget(), swatch.fieldItem->widget());
+        delete swatch.labelItem;
+        delete swatch.fieldItem;
+        const auto changed = [this] { updateControls(); emit sigConfigurationItemChanged(); };
+        connect(m_enabled, &QCheckBox::clicked, this, changed);
+        connect(m_mix, &QRadioButton::toggled, this, changed);
+        updateControls();
+    }
+    KisPropertiesConfigurationSP configuration() const override
+    {
+        auto c = TfmFilterWidget::configuration();
+        c->setProperty("halation_rgb", m_rgb);
+        c->setProperty("halation_enabled", m_enabled->isChecked());
+        c->setProperty("glow_mode", m_mix->isChecked() ? "channels" : "color");
+        for (int i = 0; i < 3; ++i) c->setProperty(channelKey(i), m_channels[i]->isChecked());
+        return c;
+    }
+    void setConfiguration(const KisPropertiesConfigurationSP c) override
+    {
+        if (!c) return;
+        const QSignalBlocker block(this);
+        TfmFilterWidget::setConfiguration(c);
+        m_rgb = c->getBool("halation_rgb", false);
+        m_enabled->setChecked(c->getBool("halation_enabled",true));
+        (c->getString("glow_mode") == "channels" ? m_mix : m_color)->setChecked(true);
+        for (int i = 0; i < 3; ++i) m_channels[i]->setChecked(c->getBool(channelKey(i), true));
+        updateControls();
+    }
+private:
+    static QString channelKey(int i) { return QStringLiteral("channel_") + QLatin1Char("rgb"[i]); }
+    void updateControls()
+    {
+        const bool on = m_enabled->isChecked(), mix = m_mix->isChecked();
+        m_color->setEnabled(on);
+        m_mix->setEnabled(on);
+        for (auto *box : m_channels) box->setEnabled(on && mix);
+        colorButton("glow_color")->setEnabled(on && !mix);
+        for (const auto key : {"threshold","radius","intensity","blend","quality"}) setParameterEnabled(key, on);
+        setParameterEnabled("tint", on && !mix);
+    }
+    bool m_rgb = true;
+    QCheckBox *m_enabled;
+    QRadioButton *m_color, *m_mix;
+    QVector<QCheckBox *> m_channels;
+};
 
 struct HalationParams {
     double threshold = 0.75;
@@ -203,6 +324,7 @@ KisFilterConfigurationSP KisFilterHalation::defaultConfiguration(KisResourcesInt
 {
     auto c = factoryConfiguration(r);
 
+    c->setProperty("halation_rgb", true);
     tfm::applyBuiltinDefaults(id().id(), c);
     tfm::applyFilterDefaults(id().id(), c);
     return c;
@@ -210,25 +332,14 @@ KisFilterConfigurationSP KisFilterHalation::defaultConfiguration(KisResourcesInt
 
 KisConfigWidget *KisFilterHalation::createConfigurationWidget(QWidget *p, const KisPaintDeviceSP, bool) const
 {
-    return new TfmFilterWidget(id().id(), {
+    return new HalationWidget(id().id(), {
         {"threshold", i18n("Threshold"), 0.0, 1.0, 0.75, 0.01, 2},
         {"radius", i18n("Radius"), 1.0, 200.0, 24.0, 1.0, 0},
         {"intensity", i18n("Intensity"), 0.0, 4.0, 1.0, 0.05, 2},
         {"tint", i18n("Tint"), 0.0, 1.0, 1.0, 0.01, 2},
         {"blend", i18n("Blend"), 0.0, 1.0, 1.0, 0.01, 2},
         {"quality", i18n("Quality"), 8.0, 64.0, 32.0, 8.0, 0},
-    }, p, false,
-    {
-        {"glow_mode", i18n("Mode"), {{"color", i18n("Custom Color")}, {"channels", i18n("Channel Mix")}}, "color"},
-    },
-    {
-        {"channel_r", i18n("Red channel"), true},
-        {"channel_g", i18n("Green channel"), true},
-        {"channel_b", i18n("Blue channel"), true},
-    },
-    {
-        {"glow_color", i18n("Glow Color"), QStringLiteral("#ff4a1e")},
-    });
+    }, p);
 }
 
 QRect KisFilterHalation::neededRect(const QRect &rect, const KisFilterConfigurationSP c, int) const
@@ -246,6 +357,7 @@ void KisFilterHalation::processImpl(KisPaintDeviceSP d, const QRect &r,
                                     const KisFilterConfigurationSP c, KoUpdater *u) const
 {
     if (r.isEmpty() || !d || (u && u->interrupted())) return;
+    if (c && !c->getBool("halation_enabled", true)) return;
     HalationParams params;
     params.threshold = std::clamp(c ? c->getDouble("threshold", 0.75) : 0.75, 0.0, 1.0);
     params.radius = std::clamp(c ? c->getDouble("radius", 24.0) : 24.0, 1.0, 200.0);
@@ -320,7 +432,9 @@ void KisFilterHalation::processImpl(KisPaintDeviceSP d, const QRect &r,
         if(written && u) u->setProgress(100);
         return;
     }
-    const QImage source = tfm::readImage(pristine, srcRect);
+    const bool legacy = c && !c->getBool("halation_rgb", false);
+    const auto source = tfm::readImage(pristine, srcRect, legacy);
+    const auto writeOutput = [&](const QImage &image) { tfm::writeImage(d, image, outputRect, legacy); };
     if (source.isNull()) return;
 
     if (tfm::gpuRequested(id().id(), qint64(srcRect.width()) * srcRect.height())) {
@@ -346,7 +460,7 @@ void KisFilterHalation::processImpl(KisPaintDeviceSP d, const QRect &r,
             if(u && u->interrupted()) return;
             const QImage cropped = gpuOutput.copy(outputRect.x() - srcRect.x(), outputRect.y() - srcRect.y(),
                                                   outputRect.width(), outputRect.height());
-            tfm::writeImage(d, cropped, outputRect);
+            writeOutput(cropped);
             tfm::reportBackend(id().id(), QStringLiteral("gpu"), QString(), device);
             if (u) u->setProgress(100);
             return;
@@ -363,6 +477,6 @@ void KisFilterHalation::processImpl(KisPaintDeviceSP d, const QRect &r,
     const QImage cropped = current.copy(outputRect.x() - srcRect.x(), outputRect.y() - srcRect.y(),
                                         outputRect.width(), outputRect.height());
     if(u && u->interrupted()) return;
-    tfm::writeImage(d, cropped, outputRect);
+    writeOutput(cropped);
     if (u) u->setProgress(100);
 }

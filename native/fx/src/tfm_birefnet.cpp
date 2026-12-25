@@ -210,8 +210,8 @@ bool BirefnetRuntime::setBackend(visp::backend_type type, QString *error)
 {
     QMutexLocker lock(&m_mutex);
     if (type == m_backendType && m_backend) return true;
-    m_backend.reset();
     m_model.reset();
+    m_backend.reset();
     m_backendType = type;
     return ensureBackend(error);
 }
@@ -289,12 +289,15 @@ visp::image_data BirefnetRuntime::removeBackground(visp::image_view image,
         m_model.reset();
     }
     if (backendType != m_backendType) {
+        m_model.reset();
         m_backend.reset();
         m_backendType = backendType;
-        m_model.reset();
     }
     QString error;
     if (!ensureBackend(&error)) throw std::runtime_error(error.toStdString());
+    if (m_backendType == visp::backend_type::cpu) {
+        visp::backend_set_n_threads(*m_backend, tfm::inferenceThreadCount());
+    }
     if (!ensureModel(&error)) throw std::runtime_error(error.toStdString());
 
     visp::image_data resized;

@@ -72,6 +72,19 @@ class AssetLibraryDocker(AssetViewMixin, AssetOperationsMixin, AssetDragDropMixi
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(4)
+        tools = QHBoxLayout()
+        self.asset_query = QtWidgets.QLineEdit()
+        self.asset_query.setClearButtonEnabled(True)
+        self.asset_query.setPlaceholderText(tr("Search folder by name or tag", "搜索当前文件夹的名称或标签"))
+        self.only_favorites = QtWidgets.QToolButton()
+        self.only_favorites.setText("★")
+        self.only_favorites.setCheckable(True)
+        self.only_favorites.setToolTip(tr("Favorites only", "只看收藏"))
+        self.asset_query.textChanged.connect(self._filter_assets)
+        self.only_favorites.toggled.connect(self._filter_assets)
+        tools.addWidget(self.asset_query, 1)
+        tools.addWidget(self.only_favorites)
+        right_layout.addLayout(tools)
         right_layout.addWidget(grid_host, 1)
         right_layout.addWidget(self._build_view_mode_bar())
 
@@ -87,6 +100,10 @@ class AssetLibraryDocker(AssetViewMixin, AssetOperationsMixin, AssetDragDropMixi
         apply_muted_label(self._status)
         self._status.setObjectName("tfm_assets_status")
         layout.addWidget(self._status)
+        self.cancel_save = QtWidgets.QPushButton(tr("Cancel save", "取消保存"), self)
+        self.cancel_save.clicked.connect(lambda: self._saving and self._saving.set())
+        self.cancel_save.hide()
+        layout.addWidget(self.cancel_save)
         self.setWidget(widget)
         self._reload(self._saved_folder())
         _install_drop_filter(self)
@@ -591,9 +608,15 @@ class AssetLibraryDocker(AssetViewMixin, AssetOperationsMixin, AssetDragDropMixi
         rels = self._selected_rels()
         menu = QMenu(self)
         save = menu.addAction(tr("Save Asset", "保存资产"), self._save_active_asset)
-        insert = menu.addAction("Insert", self._insert_selected)
+        insert = menu.addAction(tr("Insert at view center", "插入到视图中心"), self._insert_selected)
+        original = menu.addAction(tr("Insert at original position", "按原位插入"),
+                                  lambda: self._insert_rels(rels, None, "original"))
+        original.setEnabled(bool(rels))
         reference = menu.addAction("Place as Reference", self._insert_selected_as_reference)
-        rename = menu.addAction("Rename", self._begin_image_rename)
+        if rels:
+            menu.addAction(tr("Toggle favorite", "切换收藏"), lambda: self._annotate_assets(rels, True))
+            menu.addAction(tr("Edit tags", "编辑标签"), lambda: self._annotate_assets(rels, False))
+        rename = menu.addAction(tr("Rename", "重命名"), self._begin_image_rename)
         delete = menu.addAction("Delete", self._delete_images)
         insert.setEnabled(bool(rels))
         reference.setEnabled(bool(rels))
@@ -601,6 +624,25 @@ class AssetLibraryDocker(AssetViewMixin, AssetOperationsMixin, AssetDragDropMixi
         delete.setEnabled(bool(rels))
         del save
         exec_(menu, self.grid.mapToGlobal(pos))
+
+    def _annotate_assets(self, rels, favorite):
+        try:
+            paths = [store.image_path(self._root, rel) for rel in rels]
+            first = store.annotations(paths[0])
+            if favorite:
+                updates = {"favorite": not first.get("favorite")}
+            else:
+                tags, accepted = QtWidgets.QInputDialog.getText(
+                    self, tr("Tags", "标签"), tr("Comma-separated tags", "用逗号分隔标签"),
+                    text=str(first.get("tags", "")))
+                if not accepted:
+                    return
+                updates = {"tags": tags.strip()}
+            for path in paths:
+                store.annotate(path, **updates)
+            self._reload(self._current_folder())
+        except (store.AssetError, OSError) as error:
+            self._tell(str(error))
 
     def _begin_image_rename(self):
         item = self.grid.currentItem()

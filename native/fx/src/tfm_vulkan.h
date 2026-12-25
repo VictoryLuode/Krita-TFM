@@ -36,6 +36,7 @@ public:
         // Polled while acquiring the service, starting the worker and doing I/O.
         // The callback is only invoked synchronously on the calling thread.
         std::function<bool()> cancelled;
+        bool bloomDiffusion = false;
     };
 
     TfmVulkan();
@@ -85,7 +86,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     mutable std::mutex m_mutex;
-    std::uint64_t m_idleGeneration = 0;
+    [[maybe_unused]] std::uint64_t m_idleGeneration = 0; // Used in the worker build.
 };
 
 // True when the out-of-process worker is up, or another dispatch holds the gate.

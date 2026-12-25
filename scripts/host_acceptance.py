@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from build_artifacts import validated_current, digest
 from install_candidate import stage
+from scripts.validate_candidate import program_hashes
 
 
 def main():
@@ -63,7 +64,9 @@ def main():
     config='ResourceDirectory='+resource.as_posix()+'\nLastVersion=5.3.4.1\n[python]\nenable_tfm=true\nenable_quality_probe=true\n'
     (profile/'kritarc').write_text(config,encoding='utf-8')
     (profile/'klanguageoverridesrc').write_text('[Language]\nkrita='+args.locale+'\n',encoding='utf-8')
-    env=dict(os.environ,KLOCALAPPDATA=str(profile),LOCALAPPDATA=str(profile),APPDATA=str(profile),
+    inventory=out/'program-files.json'
+    inventory.write_text(json.dumps(sorted(program_hashes(batch))),encoding='utf-8')
+    env=dict(os.environ,TFM_TEST_BATCH=manifest['batch_id'],TFM_TEST_FILES=str(inventory),KLOCALAPPDATA=str(profile),LOCALAPPDATA=str(profile),APPDATA=str(profile),
              TFM_HOST_EVIDENCE=str(out),TFM_HOST_RESOURCE=str(resource),TFM_LOG_DIR=str(out/'logs'),
              KRITA_PLUGIN_PATH=str(runtime/'lib/kritaplugins'),QT_PLUGIN_PATH=str(runtime/'bin'),
              TFM_TEST_LOCALE=args.locale,LANGUAGE=args.locale,LANG=args.locale,PYTHONUTF8='1')

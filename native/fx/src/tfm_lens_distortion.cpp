@@ -313,7 +313,7 @@ void KisFilterLensDistortion::processImpl(KisPaintDeviceSP device,
         if(written && updater) updater->setProgress(100);
         return;
     }
-    const QImage source = tfm::readImage(pristine, frame);
+    const QImage source = tfm::readImage(pristine, frame, tfm::legacyChannels(configuration));
     if (source.isNull()) return;
     if (tfm::gpuRequested(id().id(), qint64(outputRect.width()) * outputRect.height())) {
         QImage gpuOutput;
@@ -322,7 +322,7 @@ void KisFilterLensDistortion::processImpl(KisPaintDeviceSP device,
         if (tfm_lens_gpu::render(source, frame, outputRect, horizontal, distortion,
                                  dispersion, fit, jitter, gpuOutput, reason, gpuDevice, [updater] { return updater && updater->interrupted(); })) {
             if(updater && updater->interrupted()) return;
-            tfm::writeImage(device, gpuOutput, outputRect);
+            tfm::writeImage(device, gpuOutput, outputRect, tfm::legacyChannels(configuration));
             tfm::reportBackend(id().id(), QStringLiteral("gpu"), QString(), gpuDevice);
             if (updater) updater->setProgress(100);
             return;
@@ -346,6 +346,6 @@ void KisFilterLensDistortion::processImpl(KisPaintDeviceSP device,
         });
     if(updater && updater->interrupted()) return;
 
-    tfm::writeImage(device, output, outputRect);
+    tfm::writeImage(device, output, outputRect, tfm::legacyChannels(configuration));
     if (updater) updater->setProgress(100);
 }

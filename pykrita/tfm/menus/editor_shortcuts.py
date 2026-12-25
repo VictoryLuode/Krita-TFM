@@ -38,16 +38,9 @@ class ShortcutEditingMixin:
         return out
 
     @staticmethod
-    def _clear_action_shortcuts(action):
-        """Drop every live shortcut from a Krita action (applies to the session)."""
-        try:
-            action.setShortcuts([])
-        except Exception:
-            pass
-        try:
-            action.setShortcut(QKeySequence())
-        except Exception:
-            pass
+    def _clear_action_shortcuts(action, remaining=()):
+        action.setShortcuts([QKeySequence.fromString(k, QKeySequence.SequenceFormat.PortableText)
+                             for k in remaining])
 
     def _conflicts_for(self, key):
         """[(kind, label, owner)] bound to `key`, excluding the list being edited."""
@@ -85,16 +78,15 @@ class ShortcutEditingMixin:
             else:
                 rows.append("    \u2022 %s" % label)
         box = QMessageBox(self)
-        box.setWindowTitle("Shortcut conflict")
+        box.setWindowTitle(tr("Shortcut conflict", "快捷键冲突"))
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setText("\u201c%s\u201d is already taken by:" % key)
-        box.setInformativeText(
-            "\n".join(rows) +
-            "\n\nOverride unbinds the other side automatically. A Krita action's "
-            "binding is written to kritashortcutsrc as \u201cnone\u201d, so it stays "
-            "unbound after a restart (use Restore in Menu Settings to get it back).")
-        take = box.addButton("Override", QMessageBox.ButtonRole.AcceptRole)
-        keep = box.addButton("Pick another key", QMessageBox.ButtonRole.RejectRole)
+        box.setText(tr('“{}” is already assigned to', '“{}” 已分配给以下项目').format(key))
+        box.setInformativeText('\n'.join(rows) + '\n\n' + tr(
+            'Override releases these shortcuts when you save. Krita shortcuts stay unbound after a restart. '
+            'Use Restore in Menu Settings to recover them.',
+            '保存菜单时会解除这些绑定。Krita 的快捷键在重启后也会保持解绑，可在菜单设置中恢复。'))
+        take = box.addButton(tr('Override', '接管'), QMessageBox.ButtonRole.AcceptRole)
+        keep = box.addButton(tr('Pick another key', '改用其他按键'), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep)
         exec_(box)
         return box.clickedButton() is take
@@ -119,6 +111,17 @@ class ShortcutEditingMixin:
                 rec = {k: v for k, v in item.items() if k != "action"}
                 rec["prev_file"] = previous.get(rec["id"])
                 records.append((name, rec, item.get("action")))
+        remaining = {}
+        for _, rec, action in records:
+            ident = rec["id"]
+            held = self._action_shortcuts(action) if action is not None else []
+            keys = remaining.setdefault(ident, list(held or rec.get("prev_runtime", [])))
+            if rec.get("key"):
+                keys[:] = [k for k in keys if k != rec["key"]]
+            else:
+                keys.clear()
+        for _, rec, _ in records:
+            rec["retained"] = remaining[rec["id"]]
         # Persist the complete recovery record before touching the host.
         from . import config as menu_config
         try:
@@ -137,14 +140,17 @@ class ShortcutEditingMixin:
         if not menu_config._write_raw(data):
             return False
         if path is not None:
-            target = self._services.set_entries(original, {rec["id"]: UNBOUND for _, rec, _ in records})
+            target = self._services.set_entries(original, {key: "; ".join(values) or UNBOUND for key, values in remaining.items()})
             if target != original:
                 from . import shortcuts
                 if not shortcuts.write_text(path, target):
                     return False
-        for _, _, action in records:
+        for _, rec, action in records:
             if action is not None:
-                self._clear_action_shortcuts(action)
+                try:
+                    self._clear_action_shortcuts(action, remaining[rec["id"]])
+                except RuntimeError:
+                    return False
         self._pending_overrides = {}
         return True
 
@@ -154,12 +160,40 @@ class ShortcutEditingMixin:
         name = self.lists[self.current].get("name") if self.lists else None
         self.undo_sc_btn.setEnabled(bool(self._services.load_overrides().get(name or "")))
 
-    def _restore_overrides(self):
-        """Give the Krita bindings back and clear this menu's key (avoids re-colliding)."""
-        if not self.lists:
+    def _recovery_center(self):
+        from .qtcompat import QtWidgets
+        names = sorted(self._services.load_overrides())
+        if not names:
+            QMessageBox.information(self, "TFM", tr("No shortcuts to restore.", "没有待恢复的快捷键。"))
             return
-        name = self.lists[self.current].get("name") or ""
-        records = self._services.load_overrides().get(name) or []
+        name, accepted = QtWidgets.QInputDialog.getItem(
+            self, tr("Shortcut recovery", "快捷键恢复"), tr("Menu", "菜单"), names, 0, False)
+        if accepted:
+            self._restore_overrides(owner=name)
+
+    @staticmethod
+    def _returned_keys(records, current, reserved):
+        """Only return keys owned here. Preserve later edits and sibling overrides."""
+        before = records[0].get("prev_runtime", [])
+        keys = list(current)
+        for record in records:
+            if "retained" in record and record.get("key"):
+                keys.append(record["key"])
+            else:
+                # Old TFM versions cleared every shortcut on the action.
+                keys.extend(record.get("prev_runtime") or [record.get("key")])
+        result = list(dict.fromkeys(k for k in keys if k and k not in reserved))
+        if set(result) == set(before):
+            return list(before)
+        return result
+
+    def _restore_overrides(self, checked=False, owner=None):
+        """Give the Krita bindings back and clear this menu's key (avoids re-colliding)."""
+        if not self.lists and owner is None:
+            return
+        name = owner if owner is not None else self.lists[self.current].get("name") or ""
+        overrides = self._services.load_overrides()
+        records = overrides.get(name) or []
         if not records:
             return
         keys = sorted({r.get("key") for r in records if r.get("key")})
@@ -177,25 +211,52 @@ class ShortcutEditingMixin:
         if path is None:
             QMessageBox.warning(self, "TFM", "Krita's shortcut file location could not be found. Recovery records were kept.")
             return
-        if not self._services.restore_shortcuts(path, {r["id"]: r.get("prev_file") for r in records}):
+        try:
+            current = self._services.parse_entries(self._services.read_text(path, strict=True))
+        except OSError:
+            QMessageBox.warning(self, "TFM", tr("Cannot read shortcuts.", "无法读取快捷键文件。"))
+            return
+        grouped = {}
+        for record in records:
+            grouped.setdefault(record["id"], []).append(record)
+        reserved = {}
+        for other, entries in overrides.items():
+            if other != name:
+                for entry in entries:
+                    if entry.get("key"):
+                        reserved.setdefault(entry.get("id"), set()).add(entry["key"])
+        previous = {}
+        for ident, entries in grouped.items():
+            saved = current.get(ident)
+            held = [] if not saved or saved == UNBOUND else saved.split("; ")
+            restored = self._returned_keys(entries, held, reserved.get(ident, set()))
+            original = entries[0]
+            if restored == original.get("prev_runtime") and original.get("prev_file") is None:
+                previous[ident] = None  # Restore the original built-in defaults.
+            else:
+                previous[ident] = "; ".join(restored) or UNBOUND
+        if not self._services.restore_shortcuts(path, previous):
             QMessageBox.warning(self, "TFM", "Could not restore the shortcut file. Recovery records were kept.")
             return
         try:
             actions = {a.objectName(): a for a in Krita.instance().actions()}
         except Exception:
             actions = {}
-        for r in records:
-            act = actions.get(r.get("id"))
-            seqs = [QKeySequence.fromString(s, QKeySequence.SequenceFormat.PortableText)
-                    for s in (r.get("prev_runtime") or [])]
-            if act is not None and seqs:
+        for ident, entries in grouped.items():
+            act = actions.get(ident)
+            if act is not None:
                 try:
-                    act.setShortcuts(seqs)
-                except Exception as e:
-                    print("tfm: cannot restore %s: %s" % (r.get("id"), e))
-        if (self.lists[self.current].get("shortcut") or "") in keys:
-            self.lists[self.current]["shortcut"] = ""
-            self._update_left_shortcut()
+                    live = self._action_shortcuts(act)
+                    returned = self._returned_keys(entries, live, reserved.get(ident, set()))
+                    self._clear_action_shortcuts(act, returned)
+                except RuntimeError:
+                    QMessageBox.warning(self, "TFM", tr("Recovery records retained. Retry after reopening the editor.",
+                                                        "恢复记录已保留，请重新打开编辑器后重试。"))
+                    return
+        for menu in self.lists:
+            if menu.get("name") == name and menu.get("shortcut") in keys:
+                menu["shortcut"] = ""
+                self._update_left_shortcut()
         if not self._services.save_config(self.popup_shortcut, self.lists):
             QMessageBox.warning(self, "TFM", "Shortcuts were restored, but the menu configuration could not be saved. Recovery records were kept.")
             return
@@ -204,6 +265,7 @@ class ShortcutEditingMixin:
             return
         self._pending_overrides.pop(name, None)
         self._services.notify_refresh()
+        self._reset_history()
         self._update_undo_button()
 
     def _drop_pending(self):
@@ -222,8 +284,10 @@ class ShortcutEditingMixin:
         key = seq.toString(QKeySequence.SequenceFormat.PortableText)
         previous = self.lists[self.current].get("shortcut", "") or ""
         # A new key invalidates the override accepted for the previous one.
-        self._pending_overrides.pop(name, None)
-        if not key or key == previous:
+        if key == previous:
+            return
+        if not key:
+            self._pending_overrides.pop(name, None)
             self.lists[self.current]["shortcut"] = key
             self._refresh_conflict_banner()
             return
@@ -232,10 +296,12 @@ class ShortcutEditingMixin:
             self._revert_shortcut_field(previous)
             self._refresh_conflict_banner()
             return
+        self._pending_overrides.pop(name, None)
         self.lists[self.current]["shortcut"] = key
         records = []
         for kind, label, owner in conflicts:
             if kind == "list":
+                self._pending_overrides.pop(owner.get("name") or "", None)
                 owner["shortcut"] = ""      # in-memory only: Cancel discards it
                 continue
             records.append({
@@ -268,6 +334,8 @@ class ShortcutEditingMixin:
         self._refresh_conflict_banner()
 
     def _refresh_conflict_banner(self):
+        if hasattr(self, "_record_edit"):
+            self._record_edit()
         label = getattr(self, "shortcut_conflict_label", None)
         if label is None:
             return
@@ -303,11 +371,11 @@ class ShortcutEditingMixin:
             if not key:
                 continue
             if key in used:
-                return (f"Lists \u201c{used[key]}\u201d and \u201c{lst['name']}\u201d both "
-                        f"use shortcut \u201c{key}\u201d.")
-            used[key] = lst["name"]
+                return tr('“{}” and “{}” both use {}.', '“{}” 和“{}”都使用 {}。').format(
+                    used[key], lst['name'], key)
+            used[key] = lst['name']
             if key in live:
-                return (f"Shortcut \u201c{key}\u201d for list \u201c{lst['name']}\u201d "
-                        f"is already used by Krita action \u201c{live[key]}\u201d.")
+                return tr('{} for “{}” is used by Krita action “{}”.',
+                          '菜单“{1}”的 {0} 已被 Krita 动作“{2}”占用。').format(key, lst['name'], live[key])
         return None
 

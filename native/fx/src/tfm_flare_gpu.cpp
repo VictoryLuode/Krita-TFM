@@ -28,11 +28,49 @@ struct ShaderParameters {
     float aspect;
     float blend;
     float padding;
+    int haloWidth, haloHeight;
+    float ghostStrength, ghostSize;
     float sources[32]; // 8 * (x, y, strength, radius)
+    int originX, originY, frameW, frameH;
 };
-static_assert(sizeof(ShaderParameters) == 176, "Flare shader parameter layout mismatch");
-static_assert(offsetof(ShaderParameters, sources) == 48, "Flare sources offset mismatch");
+static_assert(sizeof(ShaderParameters) == 208, "Flare shader parameter layout mismatch");
+static_assert(offsetof(ShaderParameters, sources) == 64, "Flare sources offset mismatch");
 static_assert(offsetof(ShaderParameters, mode) == 8, "Flare mode offset mismatch");
+
+QByteArray shaderPayload(const Parameters &p, QSize size)
+{
+    ShaderParameters params{};
+    params.width = size.width();
+    params.height = size.height();
+    params.mode = int(p.mode);
+    params.originX = p.outputRect.x() - p.srcRect.x();
+    params.originY = p.outputRect.y() - p.srcRect.y();
+    params.frameW = p.srcRect.width(); params.frameH = p.srcRect.height();
+    params.threshold = p.threshold;
+    params.span = p.length;
+    params.intensity = p.intensity;
+    params.tintShift = p.tintShift;
+    params.decay = p.decay;
+    params.aspect = p.aspect;
+    params.blend = p.blend;
+    params.haloWidth = p.halo.width;
+    params.haloHeight = p.halo.height;
+    params.ghostStrength = p.ghostStrength;
+    params.ghostSize = p.ghostSize;
+    const int count = std::min(8, int(p.sources.size()));
+    params.sourceCount = std::max(1, count);
+    for (int i = 0; i < count; ++i) {
+        params.sources[i * 4 + 0] = p.sources[i].x;
+        params.sources[i * 4 + 1] = p.sources[i].y;
+        params.sources[i * 4 + 2] = p.sources[i].strength;
+        params.sources[i * 4 + 3] = p.sources[i].radius;
+    }
+    QByteArray payload(reinterpret_cast<const char *>(&params), sizeof(params));
+    if (!p.halo.rgb.isEmpty()) {
+        payload.append(reinterpret_cast<const char *>(p.halo.rgb.constData()), p.halo.rgb.size() * sizeof(float));
+    }
+    return payload;
+}
 }
 
 template <typename Sample>
@@ -140,33 +178,14 @@ bool render(const QImage &source, const Parameters &p, QImage &output,
         reason = QStringLiteral("Vulkan disabled by TFM_VULKAN_DISABLE");
         return false;
     }
-    if (source.isNull() || source.format() != QImage::Format_ARGB32 || p.srcRect.isEmpty()
-        || source.width() != p.srcRect.width() || source.height() != p.srcRect.height()) {
+    if (source.isNull() || source.format() != QImage::Format_ARGB32 || !p.srcRect.contains(p.outputRect)
+        || source.width() != p.outputRect.width() || source.height() != p.outputRect.height()) {
         reason = QStringLiteral("Flare GPU requires a dense ARGB32 source region");
         return false;
     }
-    ShaderParameters params{};
-    params.width = source.width();
-    params.height = source.height();
-    params.mode = int(p.mode);
-    params.threshold = p.threshold;
-    params.span = p.length;
-    params.intensity = p.intensity;
-    params.tintShift = p.tintShift;
-    params.decay = p.decay;
-    params.aspect = p.aspect;
-    params.blend = p.blend;
-    params.padding = 0.0f;
-    const int count = std::min(8, int(p.sources.size()));
-    params.sourceCount = std::max(1, count);
-    for (int i = 0; i < count; ++i) {
-        params.sources[i * 4 + 0] = p.sources[i].x;
-        params.sources[i * 4 + 1] = p.sources[i].y;
-        params.sources[i * 4 + 2] = p.sources[i].strength;
-        params.sources[i * 4 + 3] = p.sources[i].radius;
-    }
     const std::size_t bytes = std::size_t(source.width()) * source.height() * sizeof(std::uint32_t);
     try {
+        const QByteArray payload = shaderPayload(p, p.outputRect.size());
         static TfmVulkan *instance = new TfmVulkan();
         TfmVulkan &vulkan = *instance;
         TfmVulkan::Dispatch dispatch;
@@ -176,7 +195,7 @@ bool render(const QImage &source, const Parameters &p, QImage &output,
         dispatch.groupsY = (std::uint32_t(source.height()) + 15u) / 16u;
         std::vector<std::uint8_t> result;
         const auto outcome = vulkan.dispatchResult(std::vector<std::uint32_t>(std::begin(kFlareSpv), std::end(kFlareSpv)),
-                             source.constBits(), bytes, &params, sizeof(params), bytes,
+                             source.constBits(), bytes, payload.constData(), std::size_t(payload.size()), bytes,
                              dispatch, result);
         if (!outcome) {
             reason = QString::fromStdString(outcome.message);
@@ -186,8 +205,8 @@ bool render(const QImage &source, const Parameters &p, QImage &output,
         output = QImage(source.size(), QImage::Format_ARGB32);
         std::memcpy(output.bits(), result.data(), bytes);
         deviceName = QString::fromStdString(vulkan.deviceName());
-        qInfo().noquote() << "TFM Vulkan flare dispatch completed mode:" << params.mode
-                          << "sources:" << params.sourceCount << "device:" << deviceName;
+        qInfo().noquote() << "TFM Vulkan flare dispatch completed mode:" << int(p.mode)
+                          << "sources:" << p.sources.size() << "device:" << deviceName;
         return true;
     } catch (const std::bad_alloc &) {
         reason = QStringLiteral("Flare GPU buffer allocation failed");
@@ -205,38 +224,19 @@ bool renderFloat(const tfm::EncodedRgbaImage &source, const Parameters &p,
         reason = QStringLiteral("Vulkan disabled by TFM_VULKAN_DISABLE");
         return false;
     }
-    if (source.isNull() || p.srcRect.isEmpty()
-        || source.width != p.srcRect.width() || source.height != p.srcRect.height()) {
+    if (source.isNull() || !p.srcRect.contains(p.outputRect)
+        || source.width != p.outputRect.width() || source.height != p.outputRect.height()) {
         reason = QStringLiteral("Flare float GPU requires a dense EncodedRgbaImage source region");
         return false;
     }
     const std::uint64_t memoryBudget = tfm::gpuMemoryBudgetBytes();
     const std::uint64_t bytes = std::uint64_t(source.width) * source.height * 4ull * sizeof(float);
-    if (bytes == 0 || bytes > memoryBudget || bytes * 2 + sizeof(ShaderParameters) > memoryBudget) {
+    if (bytes == 0 || bytes > memoryBudget || bytes * 2 + sizeof(ShaderParameters) + std::size_t(p.halo.rgb.size()) * sizeof(float) > memoryBudget) {
         reason = tfm::gpuMemoryBudgetExceeded(QStringLiteral("Flare float buffers"));
         return false;
     }
-    ShaderParameters params{};
-    params.width = source.width;
-    params.height = source.height;
-    params.mode = int(p.mode);
-    params.threshold = p.threshold;
-    params.span = p.length;
-    params.intensity = p.intensity;
-    params.tintShift = p.tintShift;
-    params.decay = p.decay;
-    params.aspect = p.aspect;
-    params.blend = p.blend;
-    params.padding = 0.0f;
-    const int count = std::min(8, int(p.sources.size()));
-    params.sourceCount = std::max(1, count);
-    for (int i = 0; i < count; ++i) {
-        params.sources[i * 4 + 0] = p.sources[i].x;
-        params.sources[i * 4 + 1] = p.sources[i].y;
-        params.sources[i * 4 + 2] = p.sources[i].strength;
-        params.sources[i * 4 + 3] = p.sources[i].radius;
-    }
     try {
+        const QByteArray payload = shaderPayload(p, p.outputRect.size());
         static TfmVulkan *instance = new TfmVulkan();
         TfmVulkan &vulkan = *instance;
         TfmVulkan::Dispatch dispatch;
@@ -247,7 +247,7 @@ bool renderFloat(const tfm::EncodedRgbaImage &source, const Parameters &p,
         std::vector<std::uint8_t> result;
         const auto outcome = vulkan.dispatchResult(
             std::vector<std::uint32_t>(std::begin(kFlareFloatSpv), std::end(kFlareFloatSpv)),
-            source.pixels.constData(), std::size_t(bytes), &params, sizeof(params),
+            source.pixels.constData(), std::size_t(bytes), payload.constData(), std::size_t(payload.size()),
             std::size_t(bytes), dispatch, result);
         if (!outcome) {
             reason = QString::fromStdString(outcome.message);
@@ -264,8 +264,8 @@ bool renderFloat(const tfm::EncodedRgbaImage &source, const Parameters &p,
         std::memcpy(out.pixels.data(), result.data(), std::size_t(bytes));
         output = std::move(out);
         deviceName = QString::fromStdString(vulkan.deviceName());
-        qInfo().noquote() << "TFM Vulkan flare float dispatch completed mode:" << params.mode
-                          << "sources:" << params.sourceCount << "device:" << deviceName;
+        qInfo().noquote() << "TFM Vulkan flare float dispatch completed mode:" << int(p.mode)
+                          << "sources:" << p.sources.size() << "device:" << deviceName;
         return true;
     } catch (const std::bad_alloc &) {
         reason = QStringLiteral("Flare float GPU buffer allocation failed");

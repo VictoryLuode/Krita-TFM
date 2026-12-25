@@ -59,6 +59,7 @@ struct TfmVulkan::Impl
     std::uint32_t memoryTypeCount = 0;
     VkMemoryType memoryTypes[32]{};
     std::string gpuName;
+    std::size_t maxStorageRange = 0;
     bool shaderFloat64 = false;
 #define FX_VK_PROC(name) decltype(&::vk##name) name = nullptr
     // Function pointer signatures are listed explicitly below; no Vulkan
@@ -300,8 +301,8 @@ struct TfmVulkan::Impl
     {
         const std::size_t needed = std::max<std::size_t>(4, size);
         if (buffer.handle && buffer.size >= needed) return true;
-        const std::size_t capacity = std::min<std::size_t>(128ULL*1024*1024,
-            std::max<std::size_t>(needed, buffer.size*2));
+        // Never truncate a logical range. Reuse a larger allocation only within budget.
+        const std::size_t capacity = needed;
         destroyBufferObject(buffer);
         return makeBuffer(capacity, buffer, error);
     }
@@ -323,13 +324,27 @@ struct TfmVulkan::Impl
         VkMemoryRequirements requirements{};
         getBufferMemoryRequirements(device, buffer.handle, &requirements);
         std::uint32_t memoryIndex = 0;
-        if (!findMemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, memoryIndex)) {
+        constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        // Every dispatch reads the output on the CPU. Reading write-combined
+        // memory can take seconds for a full frame on discrete GPUs.
+        const bool cached = &buffer == &outputBuffer && findMemoryType(
+            requirements.memoryTypeBits, host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, memoryIndex);
+        // Neighbourhood shaders repeatedly sample the same input. Use mapped
+        // device memory when supported and keep the host path for small BARs.
+        const bool local = &buffer != &outputBuffer && findMemoryType(
+            requirements.memoryTypeBits, host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memoryIndex);
+        if (!cached && !local && !findMemoryType(requirements.memoryTypeBits, host, memoryIndex)) {
             error = "No coherent host-visible Vulkan memory type for storage buffer";
             destroyBufferObject(buffer);
             return false;
         }
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, requirements.size, memoryIndex};
         r = allocateMemory(device, &allocation, nullptr, &buffer.memory);
+        if (r != VK_SUCCESS && (local || cached) &&
+            findMemoryType(requirements.memoryTypeBits & ~(1u << memoryIndex), host, memoryIndex)) {
+            allocation.memoryTypeIndex = memoryIndex;
+            r = allocateMemory(device, &allocation, nullptr, &buffer.memory);
+        }
         if (r != VK_SUCCESS) { error = resultMessage("vkAllocateMemory", r); destroyBufferObject(buffer); return false; }
         r = bindBufferMemory(device, buffer.handle, buffer.memory, 0);
         if (r != VK_SUCCESS) { error = resultMessage("vkBindBufferMemory", r); destroyBufferObject(buffer); return false; }
@@ -339,6 +354,7 @@ struct TfmVulkan::Impl
     bool writeBuffer(const Buffer &buffer, const void *data, std::size_t size, std::string &error)
     {
         if (!size) return true;
+        if (!data || size > buffer.size) { error = "Invalid Vulkan buffer range"; return false; }
         void *mapped = nullptr;
         VkResult r = mapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped);
         if (r != VK_SUCCESS) { error = resultMessage("vkMapMemory", r); return false; }
@@ -350,6 +366,7 @@ struct TfmVulkan::Impl
     bool readBuffer(const Buffer &buffer, void *data, std::size_t size, std::string &error)
     {
         if (!size) return true;
+        if (!data || size > buffer.size) { error = "Invalid Vulkan buffer range"; return false; }
         void *mapped = nullptr;
         VkResult r = mapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped);
         if (r != VK_SUCCESS) { error = resultMessage("vkMapMemory", r); return false; }
@@ -426,6 +443,7 @@ bool TfmVulkan::initialize(std::string *errorOut)
                 m_impl->physicalDevice = candidate;
                 m_impl->queueFamily = i;
                 m_impl->gpuName = properties.deviceName;
+                m_impl->maxStorageRange = properties.limits.maxStorageBufferRange;
             }
             break;
         }
@@ -487,7 +505,9 @@ bool TfmVulkan::dispatch(const std::vector<std::uint32_t> &spirv,
     ++m_idleGeneration; // keep the device alive for the duration of this dispatch
     if (!m_impl->device) return fail("Vulkan service is not initialized");
     const std::size_t budget = std::size_t(tfm::gpuMemoryBudgetBytesFromEnv());
-    if (inputSize > budget || outputSize > budget || parametersSize > budget)
+    if (std::max({inputSize, outputSize, parametersSize, std::size_t(4)}) > m_impl->maxStorageRange)
+        return fail("Vulkan storage buffer exceeds device range");
+    if (!tfm::fitsGpuBudget(budget, inputSize, outputSize, parametersSize))
         return fail(tfm::gpuMemoryBudgetExceededMessage("Vulkan buffer", budget));
     if (spirv.empty() || spirv.front() != 0x07230203u || (spirv.size() * sizeof(std::uint32_t)) % 4 != 0)
         return fail("Invalid SPIR-V module (expected 32-bit words with SPIR-V magic)");
@@ -524,6 +544,14 @@ bool TfmVulkan::dispatch(const std::vector<std::uint32_t> &spirv,
     };
     auto failCleanup = [&](const std::string &message) { cleanup(); return fail(message); };
 
+    // A previous job may have needed a large auxiliary buffer. Release stale
+    // capacity before growing another buffer, even when this job has no parameters.
+    if (!tfm::fitsGpuBudget(budget, std::max(input.size, inputSize), std::max(output.size, outputSize),
+                            std::max(parameters.size, parametersSize))) {
+        m_impl->destroyBufferObject(input);
+        m_impl->destroyBufferObject(output);
+        m_impl->destroyBufferObject(parameters);
+    }
     if (!m_impl->reserveBuffer(inputSize, input, error) || !m_impl->reserveBuffer(outputSize, output, error)
         || (parametersSize && !m_impl->reserveBuffer(parametersSize, parameters, error))) return failCleanup(error);
     if (!m_impl->writeBuffer(input, inputData, inputSize, error)
@@ -628,9 +656,8 @@ bool TfmVulkan::dispatch(const std::vector<std::uint32_t> &spirv,
     r = m_impl->waitForFences(m_impl->device, 1, &fence, 1, std::numeric_limits<std::uint64_t>::max());
     if (r != VK_SUCCESS) return failCleanup(resultMessage("vkWaitForFences", r));
 
-    std::vector<std::uint8_t> result(outputSize);
-    if (!m_impl->readBuffer(output, result.data(), outputSize, error)) return failCleanup(error);
-    outputData.swap(result);
+    outputData.resize(outputSize);
+    if (!m_impl->readBuffer(output, outputData.data(), outputSize, error)) return failCleanup(error);
     cleanup();
     if (errorOut) errorOut->clear();
     return true;

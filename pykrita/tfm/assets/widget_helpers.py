@@ -102,7 +102,7 @@ def _local_images(mime):
         if not url.isLocalFile():
             continue
         path = url.toLocalFile()
-        if os.path.splitext(path)[1].lower() in store.IMAGE_SUFFIXES:
+        if os.path.splitext(path)[1].lower() in store.IMAGE_SUFFIXES + (".tfmasset",):
             paths.append(path)
     return paths
 

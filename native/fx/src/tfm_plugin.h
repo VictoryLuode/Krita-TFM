@@ -13,9 +13,6 @@ public:
     TfmPlugin(QObject *parent, const QVariantList &);
 
 private:
-    void syncFilters();
-    void watchSettings();
-
-    QFileSystemWatcher *m_watcher = nullptr;
-    QTimer *m_debounce = nullptr;
+    static void syncFilters();
+    static void watchSettings();
 };

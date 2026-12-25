@@ -34,13 +34,45 @@ def append_masks(node, payload, state):
         payload["masks"] = masks
 
 
-def restore_masks(doc, layer, payload):
-    if layer is None or not isinstance(payload, dict):
-        return
+def restore_masks(doc, layer, payload, children=()):
+    """Populate a newly created layer without recording intermediate undo steps."""
+    nodes = list(children)
     for item in payload.get("masks") or []:
         if not isinstance(item, dict) or item.get("kind") != KIND:
-            continue
-        _restore_transparency(doc, layer, item)
+            raise AssetError("Invalid transparency mask entry.")
+        nodes.append(_create_transparency(doc, item))
+    if not nodes:
+        return
+    if layer.childNodes():
+        raise AssetError("Cannot replace existing layer children.")
+    # A parentless group is considered the document root and rejects masks.
+    # Use a private, unattached parent while building masked groups. libkis
+    # returns success for some rejected additions, so verify the full list.
+    holder = None
+    if payload.get("kind") == "grouplayer" and payload.get("masks"):
+        holder = doc.createGroupLayer("TFM")
+        if holder is None:
+            raise AssetError("Could not prepare the group.")
+        holder.setChildNodes([layer])
+        if layer.parentNode() != holder:
+            raise AssetError("Could not prepare the group.")
+    try:
+        layer.setChildNodes(nodes)
+        if list(layer.childNodes()) != nodes:
+            raise AssetError("Krita could not restore all layers and masks.")
+    finally:
+        if holder is not None:
+            holder.setChildNodes([])
+    if holder is not None and layer.parentNode() is not None:
+        raise AssetError("Could not prepare the group for insertion.")
+
+
+def insert_layer(parent, layer, above):
+    if not parent.addChildNode(layer, above):
+        raise AssetError("Could not add the layer.")
+    # Check the actual tree when the host exposes parentNode().
+    if hasattr(type(layer), 'parentNode') and layer.parentNode() != parent:
+        raise AssetError("Krita rejected the layer at this position.")
 
 
 def capture_transparency(mask, state):
@@ -77,12 +109,15 @@ def capture_transparency(mask, state):
     payload["y"] = int(bounds.y())
     payload["width"] = width
     payload["height"] = height
-    payload["pixels"] = base64.b64encode(raw[:needed]).decode("ascii")
+    if state.get("binary"):
+        payload["_binary"] = raw[:needed]
+    else:
+        payload["pixels"] = base64.b64encode(raw[:needed]).decode("ascii")
     state["pixels"] = used + needed
     return payload
 
 
-def _restore_transparency(doc, layer, payload):
+def _create_transparency(doc, payload):
     name = payload.get("name") or "Transparency Mask"
     try:
         mask = doc.createTransparencyMask(name)
@@ -90,25 +125,26 @@ def _restore_transparency(doc, layer, payload):
         mask = doc.createNode(name, "transparencymask")
     if mask is None:
         raise AssetError("Could not create a transparency mask.")
-    if not layer.addChildNode(mask, None):
-        raise AssetError("Could not add a transparency mask.")
     _apply_common(mask, payload)
     width = int(payload.get("width") or 0)
     height = int(payload.get("height") or 0)
-    encoded = payload.get("pixels") or ""
-    if width < 1 or height < 1 or not encoded:
-        return
+    encoded = payload.get("_binary") or payload.get("pixels") or ""
+    if width == height == 0 and not encoded:
+        return mask
+    if width < 1 or height < 1 or width * height > 64000000 or not encoded:
+        raise AssetError("Incomplete transparency mask.")
     try:
-        raw = base64.b64decode(encoded)
+        raw = encoded if isinstance(encoded, bytes) else base64.b64decode(encoded, validate=True)
     except Exception as error:
         raise AssetError("Could not restore a transparency mask.") from error
     needed = width * height
-    if len(raw) < needed:
+    if len(raw) != needed:
         raise AssetError("Could not restore a transparency mask.")
     x = int(payload.get("x") or 0)
     y = int(payload.get("y") or 0)
     if not mask.setPixelData(pixels.qbytearray_from(raw[:needed]), x, y, width, height):
         raise AssetError("Could not write a transparency mask.")
+    return mask
 
 
 def _children(node):

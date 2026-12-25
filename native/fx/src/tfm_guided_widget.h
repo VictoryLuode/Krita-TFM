@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tfm_ui_text.h"
 #include "tfm_guided_color_match.h"
 #include "tfm_drag_spinbox.h"
 #include <KisMainWindow.h>
@@ -355,6 +356,7 @@ public:
         add(brightness,"smoothness",i18n("Smoothness"),0.35,1,i18n("Blurs the lightness profile so tonal bands stay smooth."));
         auto *mainColor=addGroup(i18n("Main Color"),QStringLiteral("guided_group_main"));
         add(mainColor,"match_strength",i18n("Match Strength"),1,1,i18n("0: original colour; 1: full main-colour match."));
+        add(mainColor,"neutral_protection",tfm::uiText(i18n("Protect neutrals"), "保护中性色"),0,1,tfm::uiText(i18n("Reduce colour shifts on greys and near-neutral areas."), "减少灰色和接近中性区域的偏色。"));
         add(mainColor,"chroma",i18n("Chroma"),1,2,i18n("How far each lightness takes the Reference main colour. 1 matches it; above 1 pushes further."));
         auto *subColor=addGroup(i18n("Sub Color"),QStringLiteral("guided_group_sub"));
         add(subColor,"keep_local",i18n("Keep Source Sub Color"),1,1,i18n("0 paints the whole image with the matched colour. 1 keeps colours that leave the main tone and pushes them further out."));
@@ -434,7 +436,9 @@ public:
         const LightnessStats &sourceStats=m_recommendationPending ? m_previousSourceStats : m_sourceStats;
         const LightnessStats &referenceStats=m_recommendationPending ? m_previousReferenceStats : m_referenceStats;
         config->setProperty("guided_lightness",encodeLightness(sourceStats,referenceStats));
-        config->setProperty("guided_lut",QByteArray());
+        // Only a compact look can regenerate its grid. Keep legacy LUT-only grades.
+        config->setProperty("guided_lut", !look.valid && m_valid && !m_lutData.isEmpty()
+                            ? qCompress(m_lutData, 9) : QByteArray());
         config->setProperty("guided_lut_valid",m_recommendationPending ? m_previousValid : m_valid);
         // Preview PNGs are session UI only. Krita writes this configuration into
         // kritarc "Last Used"/bookmarks; embedding full previews previously
@@ -447,6 +451,8 @@ public:
     {
         if(!config) return;
         m_rebuildTimer.stop(); m_rebuildPending=false;
+        const auto generation=++m_loadGeneration;
+        m_matchCleared=false;
         const QSignalBlocker self(this),table(m_pairsTable);
         for(auto it=m_boxes.begin();it!=m_boxes.end();++it) {
             const QSignalBlocker block(it.value());
@@ -456,6 +462,7 @@ public:
                 value=stored.userType()==QMetaType::Bool ? (stored.toBool()?1.0:0.0) : stored.toDouble();
             }
             it.value()->setValue(value); it.value()->refreshValueBar();
+            const QSignalBlocker sliderBlock(m_sliders.value(it.key()));
             m_sliders.value(it.key())->setValue(qRound(it.value()->value()*100));
         }
         const auto pairs=decodePairs(config->getProperty("guided_pairs").toByteArray());
@@ -484,7 +491,11 @@ public:
         if(m_sourceData.isEmpty()) setPreview(m_sourcePreview,m_sourceData,m_sourceReader());
         updateCellVisuals(); updatePreviewMarkers(); m_sourcePreview->update(); m_targetPreview->update(); updateStatus();
         // Let the canvas finish its current frame before walking the other layers.
-        QTimer::singleShot(0, this, [this] { useCanvasReference(); });
+        if (!m_valid && m_targetData.isEmpty() && !config->getBool("guided_lut_valid",false))
+            QTimer::singleShot(0, this, [this, generation] {
+                if (generation==m_loadGeneration && !m_valid && !m_matchCleared && m_targetData.isEmpty() && !m_rebuildPending)
+                    useCanvasReference();
+            });
     }
 private:
     static QString positionString(const QPointF &position)
@@ -565,7 +576,7 @@ private:
         const LookTransfer look=LookTransfer::fromImages(
             m_sourcePreview->image, referenceForMatch(), align,
             0.0, m_boxes["chroma"]->value(), m_boxes["match_strength"]->value(),
-            0.0, m_boxes["smoothness"]->value(),
+            m_boxes["neutral_protection"]->value(), m_boxes["smoothness"]->value(),
             1.0, 1.0, m_boxes["keep_local"]->value(), m_boxes["match_local"]->value());
         const QSignalBlocker blocker(m_pairsTable);
         for(int role=0;role<4;++role) {
@@ -718,7 +729,7 @@ private:
             0.0,
             m_boxes["chroma"]->value(),
             m_boxes["match_strength"]->value(),
-            0.0,
+            m_boxes["neutral_protection"]->value(),
             m_boxes["smoothness"]->value(),
             1.0,
             1.0,
@@ -733,7 +744,7 @@ private:
                          0.0,
                          m_boxes["chroma"]->value(),
                          m_boxes["match_strength"]->value(),
-                         0.0,
+                         m_boxes["neutral_protection"]->value(),
                          m_boxes["smoothness"]->value(),
                          1.0,
                          1.0,
@@ -856,6 +867,7 @@ private:
     std::array<std::array<bool,2>,4> m_previousHasPosition{};
     QHash<QString,double> m_previousBoxValues;
     QTimer m_rebuildTimer;
+    quint64 m_loadGeneration=0;
     bool m_rebuildPending=false;
     bool m_matchCleared=false;
     bool m_valid=false,m_previousValid=false,m_hasRecommendation=false,m_hasPreviousPairs=false,m_recommendationPending=false;

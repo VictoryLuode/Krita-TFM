@@ -26,6 +26,7 @@
 #include <QSemaphore>
 #include <QStandardPaths>
 #include <QThreadPool>
+#include <QThread>
 #include <QTemporaryFile>
 #include <QRunnable>
 #include <KoColorModelStandardIds.h>
@@ -172,7 +173,7 @@ void refreshBackendCacheLocked()
     const QJsonObject perFilter = root.value(QStringLiteral("filter_backends")).toObject();
     for (auto it = perFilter.begin(); it != perFilter.end(); ++it) {
         const QString value = it.value().toString();
-        if (value == QLatin1String("cpu") || value == QLatin1String("gpu")) {
+        if (value == QLatin1String("cpu") || value == QLatin1String("gpu") || value == QLatin1String("auto")) {
             cache.filterBackends.insert(it.key(), value);
         }
     }
@@ -208,6 +209,13 @@ QString requestedBackend(const QString &filterId)
 }
 }
 
+bool preferCpuDiffusion(qint64 pixels, bool standardU8)
+{
+    // U8 sliding windows won across the measured range. Keep the separate float threshold.
+    return pixels > 0 && (standardU8 || pixels >= 3840LL * 2160)
+        && requestedBackend(QStringLiteral("tfm_bloom")) == QLatin1String("auto");
+}
+
 static bool cpuGrainRegion(const QString &filterId, qint64 pixels, bool u8)
 {
     return u8 && filterId == QLatin1String("tfm_filmgrain") && pixels > 0 && pixels <= 4096LL * 4096;
@@ -241,31 +249,34 @@ void reportBackend(const QString &filter, const QString &actual, const QString &
     static QMutex mutex;
     QMutexLocker lock(&mutex);
     // Tiled GPU filters call this once per patch. Keep the last status only.
+    const QString requested = requestedBackend(filter);
     static QString lastFilter;
+    static QString lastRequested;
     static QString lastActual;
     static QString lastReason;
     static QString lastDevice;
-    if (filter == lastFilter && actual == lastActual && reason == lastReason && device == lastDevice) return;
-    lastFilter = filter;
-    lastActual = actual;
-    lastReason = reason;
-    lastDevice = device;
+    if (filter == lastFilter && requested == lastRequested && actual == lastActual
+        && reason == lastReason && device == lastDevice) return;
 
     const QString directory = QFileInfo(settingsPath()).absolutePath();
     if (!QDir().mkpath(directory)) return;
     QJsonObject record;
     record.insert(QStringLiteral("pid"), double(QCoreApplication::applicationPid()));
     record.insert(QStringLiteral("timestamp"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    record.insert(QStringLiteral("requested"), requestedBackend(filter));
+    record.insert(QStringLiteral("requested"), requested);
     record.insert(QStringLiteral("actual"), actual);
     record.insert(QStringLiteral("filter"), filter);
     record.insert(QStringLiteral("device"), device);
     record.insert(QStringLiteral("reason"), reason);
     QSaveFile file(QDir(directory).filePath(QStringLiteral("backend-status.json")));
-    if (file.open(QIODevice::WriteOnly)) {
-        const QByteArray content = QJsonDocument(record).toJson();
-        if (file.write(content) == content.size()) file.commit();
-    }
+    if (!file.open(QIODevice::WriteOnly)) return;
+    const QByteArray content = QJsonDocument(record).toJson();
+    if (file.write(content) != content.size() || !file.commit()) return;
+    lastFilter = filter;
+    lastRequested = requested;
+    lastActual = actual;
+    lastReason = reason;
+    lastDevice = device;
 }
 
 bool filterEnabled(const QString &filterId)
@@ -311,6 +322,9 @@ void applyFilterDefaults(const QString &filterId, KisFilterConfigurationSP confi
     if (values.isEmpty()) return;
 
     const QString canonical = tfm_metadata::canonicalId(filterId);
+    if (canonical == "tfm_filmgrain" && !values.contains("preset") &&
+        (values.contains("amount") || values.contains("size") || values.contains("seed") || values.contains("monochrome")))
+        config->setProperty("preset", QStringLiteral("custom"));
     for (const auto &spec : tfm_metadata::parameters()) {
         if (spec.filter != canonical || !spec.editable) continue;
         const QJsonValue value = values.value(spec.key);
@@ -333,6 +347,7 @@ void applyFilterDefaults(const QString &filterId, KisFilterConfigurationSP confi
 void applyBuiltinDefaults(const QString &filterId, KisFilterConfigurationSP config)
 {
     if (!config) return;
+    config->setProperty("tfm_rgb_version", 2);
     const QString canonical = tfm_metadata::canonicalId(filterId);
     for (const auto &spec : tfm_metadata::parameters())
         if (spec.filter == canonical) config->setProperty(spec.key, spec.value);
@@ -353,7 +368,7 @@ int configuredThreadCount()
         qint64 mtime = -1;
         int threads = 0;
     };
-    static ThreadCache cache;
+    thread_local ThreadCache cache;
     migrateLegacySettings();
     const QString path = settingsReadPath();
     qint64 mtime = 0;
@@ -385,7 +400,7 @@ std::uint64_t configuredGpuMemoryBudgetMb()
         qint64 mtime = -1;
         std::uint64_t mb = kDefaultGpuMemoryBudgetMb;
     };
-    static MemoryCache cache;
+    thread_local MemoryCache cache;
     migrateLegacySettings();
     const QString path = settingsReadPath();
     qint64 mtime = 0;
@@ -438,6 +453,14 @@ private:
 
 } // namespace
 
+int inferenceThreadCount()
+{
+    const int configured = configuredThreadCount();
+    if (configured > 0) return std::clamp(configured, 1, 32);
+    // GGML otherwise occupies almost every logical core during preview.
+    return std::clamp(QThread::idealThreadCount() - 2, 1, 8);
+}
+
 std::uint64_t gpuMemoryBudgetBytes()
 {
     return configuredGpuMemoryBudgetMb() * 1024ull * 1024ull;
@@ -448,15 +471,16 @@ QString gpuMemoryBudgetExceeded(const QString &what)
     return QStringLiteral("%1 exceed %2 MiB budget").arg(what).arg(configuredGpuMemoryBudgetMb());
 }
 
-QImage readImage(KisPaintDeviceSP device, const QRect &rect)
+QImage readImage(KisPaintDeviceSP device, const QRect &rect, bool legacy)
 {
     const QImage image = device->convertToQImage(device->colorSpace()->profile(), rect.x(), rect.y(), rect.width(), rect.height());
-    return image.convertToFormat(QImage::Format_ARGB32).rgbSwapped();
+    const auto rgb = image.convertToFormat(QImage::Format_ARGB32);
+    return legacy ? rgb.rgbSwapped() : rgb;
 }
 
-void writeImage(KisPaintDeviceSP device, const QImage &image, const QRect &rect)
+void writeImage(KisPaintDeviceSP device, const QImage &image, const QRect &rect, bool legacy)
 {
-    device->convertFromQImage(image.rgbSwapped(), device->colorSpace()->profile(), rect.x(), rect.y());
+    device->convertFromQImage(legacy ? image.rgbSwapped() : image, device->colorSpace()->profile(), rect.x(), rect.y());
 }
 
 namespace {
@@ -624,7 +648,11 @@ bool writeFloatImage(KisPaintDeviceSP device, const FloatRgbaImage &image, const
 
 bool requiresFloatProcessing(KisPaintDeviceSP device)
 {
-    return device && device->colorSpace()->colorDepthId() != Integer8BitsColorDepthID;
+    if (!device) return false;
+    const auto *cs = device->colorSpace();
+    if (cs->colorDepthId() != Integer8BitsColorDepthID || cs->colorModelId() != RGBAColorModelID) return true;
+    const auto *standard = KoColorSpaceRegistry::instance()->p709SRGBProfile();
+    return standard && cs->profile() && !(*cs->profile() == *standard);
 }
 
 EncodedRgbaImage EncodedRgbaImage::copy(const QRect &rect) const

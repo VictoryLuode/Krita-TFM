@@ -202,7 +202,7 @@ def _normalise(values):
         for ident, choice in filter_backends.items():
             ident = old_ids.get(ident, ident) if isinstance(ident, str) else ident
             if (isinstance(ident, str) and ident in VULKAN_FILTER_IDS
-                    and isinstance(choice, str) and choice in _BACKENDS and choice != "auto"):
+                    and isinstance(choice, str) and choice in _BACKENDS):
                 cleaned_backends[ident] = choice
     result["filter_backends"] = cleaned_backends
 

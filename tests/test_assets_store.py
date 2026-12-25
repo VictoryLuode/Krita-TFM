@@ -101,6 +101,11 @@ def test_asset_storage_and_pixel_conversion():
         assert store.read_meta(image) == (9, 10)
         (Path(image + ".json")).write_text("{", encoding="utf-8")
         assert store.read_meta(image) is None
+        import pytest
+        with pytest.raises(store.AssetError):
+            store.write_meta(image, 3, 4)
+        assert Path(image + ".json").read_text() == "{"
+        store.write_sidecar(image, sidecar)
         store.write_meta(image, 3, 4)
 
         same = store.move_image(root, copied, first)
@@ -236,3 +241,53 @@ def test_pixels(monkeypatch):
     print("pixel packing ok")
 
 
+
+
+def test_pair_import_and_corrupt_metadata(tmp_path):
+    import pytest
+    target = tmp_path / "library"
+    target.mkdir()
+    source = tmp_path / "test.png"
+    source.write_bytes(b"image")
+    orphan = target / "test.png.json"
+    orphan.write_text('{}')
+    payload = dict(kind="grouplayer", children=[])
+    store.write_sidecar(str(source), payload)
+    rel = store.import_file(str(target), "", str(source))
+    assert rel != source.name
+    assert store.read_sidecar(str(target / rel)) == payload
+    assert orphan.read_text() == '{}'
+    bad = tmp_path / "test.png.json"
+    bad.write_text('{')
+    with pytest.raises(store.AssetError):
+        store.update_sidecar(str(source), {"placed": True})
+    with pytest.raises(store.AssetError):
+        store.import_file(str(target), "", str(source))
+    assert bad.read_text() == '{'
+    assert len(list(target.glob("*.png"))) == 1
+    flat = store.import_file(str(target), "", str(source), flat=True)
+    assert (target / flat).read_bytes() == b"image"
+    assert store.read_sidecar(str(target / flat), strict=True) is None
+    assert bad.read_text() == "{"
+
+
+def test_rename_during_thumbnail_read(tmp_path, monkeypatch):
+    # On Windows an open file can block renaming its containing folder.
+    path = tmp_path / "folder"
+    path.mkdir()
+    (path / "preview.png").write_bytes(b"sample")
+    original = os.rename
+    attempts = []
+
+    def transient(source, dest):
+        attempts.append(source)
+        if len(attempts) <= 2:
+            error = PermissionError("open thumbnail")
+            error.winerror = 5
+            raise error
+        original(source, dest)
+
+    monkeypatch.setattr(os, "rename", transient)
+    assert store.rename_folder(str(tmp_path), "folder", "moved") == "moved"
+    assert (tmp_path / "moved/preview.png").read_bytes() == b"sample"
+    assert len(attempts) == 3

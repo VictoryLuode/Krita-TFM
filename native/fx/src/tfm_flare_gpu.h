@@ -24,9 +24,13 @@ struct FlareSource {
     float radius = 0.06f;   // normalised ghost/halo radius
 };
 
+struct HaloMap {
+    int width = 0, height = 0;
+    QVector<float> rgb;
+};
+
 struct Parameters {
-    // Flare sampling reads the whole frame, so callers pass the entire image as
-    // srcRect and only crop the result.
+    // The source tile is in outputRect. Optical coordinates are relative to srcRect.
     QRect srcRect;
     QRect outputRect;
     Mode mode = Mode::GhostFlare;
@@ -37,6 +41,8 @@ struct Parameters {
     float decay = 3.0f;
     float aspect = 0.02f;
     float blend = 1.0f;
+    HaloMap halo;
+    float ghostStrength = 1, ghostSize = 1;
     QVector<FlareSource> sources;
 };
 
@@ -46,7 +52,7 @@ struct Parameters {
 QVector<FlareSource> detectSources(const QImage &source, double threshold, int maxSources);
 QVector<FlareSource> detectSources(const tfm::EncodedRgbaImage &source, double threshold, int maxSources);
 
-// Processes the whole srcRect and returns an image of the same size.
+// Processes a dense output tile using previously prepared frame-wide lights.
 // Returns false without modifying output when Vulkan is unavailable.
 bool render(const QImage &source, const Parameters &parameters,
             QImage &output, QString &reason, QString &deviceName, const std::function<bool()> &cancelled = {});

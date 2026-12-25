@@ -37,21 +37,26 @@ Pinterest drivers (no browser, no network).
 
 ## Live host boundary
 
-The live probe is `scripts/host_acceptance.py`, with its temporary plugin in
-`tests/quality_host_probe.py`. It must run in an independently isolated Krita
-profile. A private executable path is not sufficient: on the tested Windows Qt5
-build, Windows Known Folders ignore the APPDATA/LOCALAPPDATA environment overrides.
-The first attempt did not load the probe and was stopped. The normal kritarc,
-display configuration and shortcut file retained their pre-attempt modification
-times. The launcher now rejects that environment before starting a GUI process.
+Run `tests/quality_host_probe.py` only as a temporary plugin in an isolated
+Krita installation with its own OS profile. Windows Qt5 can resolve Known
+Folders outside redirected APPDATA and LOCALAPPDATA directories. In this
+case `scripts/host_acceptance.py` stops before starting Krita. Use a disposable
+OS environment with a clean user profile for this test.
 
-Live preview/apply parity, undo/redo, reopened native parameters, canvas insertion,
-and live search panel integration therefore remain **unverified**, not failed
-product behavior. Version 0.1.11 is prepared for user testing; automated results
-do not certify the live installation. Run the live probe in a separate OS user/test environment, then record
-the result against the candidate batch. External search providers and attached
-browser sessions require a separate manual smoke check; local network fault
-tests do not prove provider availability.
+The probe runs on generated documents. It checks four channel depths,
+native preview, apply, cancellation, undo, redo, Last Used settings, asset
+placement, nested masks, selection refinement, a second window and a
+controlled image search result. Its program inventory covers the resource
+files and both native plugin files. The sandbox uses CPU rendering and a
+software canvas. The native suite separately exercises Vulkan on real hardware.
+
+Pass the completed `result.json` to `scripts/validate_candidate.py` using
+`--live-evidence`. The validator rejects a mismatched build, different probe,
+different deployed bytes, missing mandatory checks or reported failures.
+A run without the optional file keeps `passed_with_live_host_gap` in the
+validation report. The live probe uses an offline provider fixture. External
+provider availability, pressure-sensitive tablet input and extended drawing
+sessions need separate checks.
 
 ## Test discipline
 

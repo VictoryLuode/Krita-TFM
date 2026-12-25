@@ -1,5 +1,6 @@
 """Asset Library folder tree."""
 
+from . import pixels
 from .widget_helpers import *  # noqa: F401,F403
 try:
     from ..i18n import tr
@@ -154,7 +155,7 @@ def _install_drop_filter(panel):
 def write_png(image, path):
     if image is None or image.isNull():
         raise store.AssetError(tr("That drop did not include an image.", "拖放内容不包含图片。"))
-    if image.format() != QImage.Format.Format_ARGB32:
+    if image.format() not in (QImage.Format.Format_ARGB32, QImage.Format.Format_RGBA64):
         image = image.convertToFormat(QImage.Format.Format_ARGB32)
     directory = os.path.dirname(path)
     fd, temporary = tempfile_png(directory)
@@ -176,20 +177,11 @@ def _projection_image(node, doc, bounds):
     """PNG pixels from the layer projection."""
     width = bounds.width()
     height = bounds.height()
+    space = pixels.layer_space(node, doc)
+    if space['model'] != 'RGBA' or space['depth'] not in ('U8', 'U16'):
+        return None
     raw = node.projectionPixelData(bounds.x(), bounds.y(), width, height)
-    data = bytes(raw)
-    try:
-        model = doc.colorModel()
-        depth = doc.colorDepth()
-    except Exception:
-        return None
-    if model == "RGBA" and depth == "U16" and len(data) >= width * height * 8:
-        data = pixels.downsample_u16_bgra(data[:width * height * 8])
-    elif not (model == "RGBA" and depth == "U8" and len(data) >= width * height * 4):
-        return None
-    else:
-        data = data[:width * height * 4]
-    return pixels.qimage_from_bgra8(data, width, height)
+    return pixels.layer_image(bytes(raw), width, height, space)
 
 
 def tempfile_png(directory):

@@ -59,6 +59,21 @@ Auto prefers CPU for U8 film grain through 16,777,216 pixels. Other lightweight 
 
 Run `scripts/benchmark_assets.py`, `scripts/benchmark_gpu_worker.py`, and the compiled `native/fx/tests/benchmark_backend_native.cpp` to refresh evidence after relevant hardware or processing changes. The latter uses `TFM_BENCH_LARGE=1` for 4096 and `=2` for 5120.
 
+## Bloom diffusion
+
+A finite-canvas test on one RTX 5090 workstation used eight CPU threads, an RGBA U8 sRGB image with a bright central rectangle and a radius of 12. The timer covered the native filter operation and its transaction. Three alternating CPU and Vulkan renders per size produced identical output bytes. These are medians in milliseconds for whole images. Interactive tiles and different hardware can have different costs.
+
+| Canvas | CPU | Vulkan |
+| --- | ---: | ---: |
+| 128 × 128 | 6 | 11 |
+| 512 × 512 | 43 | 227 |
+| 1024 × 1024 | 173 | 633 |
+| 1920 × 1080 | 331 | 1136 |
+| 2560 × 1440 | 463 | 1595 |
+| 3840 × 2160 | 983 | 3460 |
+
+Auto now prefers CPU for new diffusion filters on the standard U8 sRGB path. The floating-point processing path retains the 8,294,400 pixel threshold. Explicit GPU and legacy color handling are unchanged.
+
 ## Final structure/scroll regression measurement
 
 The asset column above uses `assets-final.json`, rerun after responsibility splits and scroll restoration. The earlier implementation checkpoint is retained in `assets-after.json`; the baseline is unchanged.

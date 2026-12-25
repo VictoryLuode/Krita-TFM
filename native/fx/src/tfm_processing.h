@@ -51,6 +51,8 @@ bool filterEnabled(const QString &filterId);
 // Auto applies measured area thresholds to lightweight filters. An explicit
 // GPU request bypasses these thresholds; CPU remains a live failure fallback.
 bool gpuRequested(const QString &filterId = QString(), qint64 pixels = -1, bool u8 = false);
+bool preferCpuDiffusion(qint64 pixels, bool standardU8 = false);
+int inferenceThreadCount();
 QString cpuBackendReason(const QString &filterId, qint64 pixels, bool u8 = false);
 void reportBackend(const QString &filter, const QString &actual, const QString &reason,
                    const QString &device = QString());
@@ -59,8 +61,13 @@ void reportBackend(const QString &filter, const QString &actual, const QString &
 std::uint64_t gpuMemoryBudgetBytes();
 QString gpuMemoryBudgetExceeded(const QString &what);
 
-QImage readImage(KisPaintDeviceSP device, const QRect &rect);
-void writeImage(KisPaintDeviceSP device, const QImage &image, const QRect &rect);
+// Unversioned adjustment layers must keep their original U8 appearance.
+inline bool legacyChannels(const KisPropertiesConfigurationSP &config)
+{
+    return config && config->getInt("tfm_rgb_version", 1) < 2;
+}
+QImage readImage(KisPaintDeviceSP device, const QRect &rect, bool legacy = false);
+void writeImage(KisPaintDeviceSP device, const QImage &image, const QRect &rect, bool legacy = false);
 FloatRgbaImage readFloatImage(KisPaintDeviceSP device, const QRect &rect);
 // Raw RGBA F32 when the device already stores float data channels (Position/Depth AOVs).
 // Other storage returns an empty result; raw data never undergoes an ICC transform.

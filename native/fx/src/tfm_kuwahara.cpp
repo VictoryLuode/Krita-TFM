@@ -240,7 +240,7 @@ void KisFilterKuwahara::processImpl(KisPaintDeviceSP d, const QRect &r,
         if(written && u) u->setProgress(100);
         return;
     }
-    const QImage source = tfm::readImage(pristine, srcRect);
+    const QImage source = tfm::readImage(pristine, srcRect, tfm::legacyChannels(c));
     if (source.isNull()) return;
 
     if (tfm::gpuRequested(id().id(), qint64(srcRect.width()) * srcRect.height())) {
@@ -260,7 +260,7 @@ void KisFilterKuwahara::processImpl(KisPaintDeviceSP d, const QRect &r,
         if (ok) {
             const QImage cropped = current.copy(outputRect.x() - srcRect.x(), outputRect.y() - srcRect.y(),
                                                 outputRect.width(), outputRect.height());
-            tfm::writeImage(d, cropped, outputRect);
+            tfm::writeImage(d, cropped, outputRect, tfm::legacyChannels(c));
             tfm::reportBackend(id().id(), QStringLiteral("gpu"), QString(), device);
             if (u) u->setProgress(100);
             return;
@@ -280,6 +280,6 @@ void KisFilterKuwahara::processImpl(KisPaintDeviceSP d, const QRect &r,
     const QImage cropped = current.copy(outputRect.x() - srcRect.x(), outputRect.y() - srcRect.y(),
                                         outputRect.width(), outputRect.height());
     if(u && u->interrupted()) return;
-    tfm::writeImage(d, cropped, outputRect);
+    tfm::writeImage(d, cropped, outputRect, tfm::legacyChannels(c));
     if (u) u->setProgress(100);
 }

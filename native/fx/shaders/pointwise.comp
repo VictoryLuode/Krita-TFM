@@ -208,6 +208,8 @@ void main() {
         int gx=p.outputX+x, gy=p.outputY+y;
         float luma=(0.2126*r+0.7152*g+0.0722*b)/255.0;
         float amp=clamp(p.amount,0.0,1.0)*255.0*grainResponse(luma);
+        float tone = clamp(2.0*luma-1.0, -1.0, 1.0);
+        amp *= 1.0 + mix(p.p1, tone < 0.0 ? p.p0 : p.p2, abs(tone));
         bool mono=p.monochrome!=0;
         float nr=filmGrainSample(float(gx),float(gy),1,mono);
         float ng=mono?nr:filmGrainSample(float(gx),float(gy),2,false);

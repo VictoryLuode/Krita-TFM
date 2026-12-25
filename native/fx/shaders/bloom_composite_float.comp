@@ -3,8 +3,8 @@ layout(local_size_x=16, local_size_y=16) in;
 layout(std430,binding=0) readonly buffer Source { float pixels[]; } src;
 layout(std430,binding=1) writeonly buffer Output { float pixels[]; } dst;
 layout(std430,binding=2) readonly buffer Aux {
-    int width, height, padding;
-    float strength;
+    int width, height;
+    float strength, green, blue;
     float light[];
 } aux;
 vec4 fetchPixel(int x, int y) {
@@ -29,6 +29,6 @@ void main() {
     int i = (y * aux.width + x) * 3;
     vec3 glow = vec3(aux.light[i], aux.light[i + 1], aux.light[i + 2]) * clamp(aux.strength, 0.0, 2.0);
     vec4 outC = base;
-    outC.rgb += glow;
+    outC.rgb = (base.rgb + glow) * vec3(1.0, aux.green, aux.blue);
     writePixel(x, y, outC);
 }

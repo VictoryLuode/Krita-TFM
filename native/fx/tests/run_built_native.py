@@ -59,6 +59,15 @@ def main():
             shutil.copy2(args.model,destination)
         (Path(profile)/'kritarc').write_text('ResourceDirectory='+resource.as_posix()+'\n',encoding='utf-8')
         env.update(KLOCALAPPDATA=profile,LOCALAPPDATA=profile,APPDATA=profile)
+        if test.name == 'test_registry_native.cpp':
+            # Exercise the candidate through Krita's registry, never the daily DLL.
+            plugins = out/'kritaplugins'
+            plugins.mkdir(exist_ok=True)
+            for name in ('kritatfm.dll','tfm_vulkan_worker.exe'):
+                shutil.copy2(build/'bin'/name, plugins/name)
+            for name in ('kritalcmsengine.dll','kritakraexport.dll','kritakraimport.dll'):
+                shutil.copy2(runtime/'lib/kritaplugins'/name, plugins/name)
+            env['KRITA_PLUGIN_PATH'] = str(plugins)
         run([exe,out],'result')
     (out/'provenance.json').write_text(json.dumps({
         'production_sources':manifest['sources'],'test_sha256':hashlib.sha256(test.read_bytes()).hexdigest(),

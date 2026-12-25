@@ -45,7 +45,7 @@ from .config import (load_last_identity, load_lists, load_overrides,
                      run_brush, run_brush_blend, run_brush_value,
                      run_composite_op, run_script, run_set_color)
 from .pie import PieWidget
-from .shortcuts import find_shortcut_file, migrate_legacy_shortcuts, unbind
+from .shortcuts import find_shortcut_file, migrate_legacy_shortcuts, restore
 from .theme import apply_dark_theme as _apply_dark_theme
 from .menu_rows import MenuRow as _MenuRow, SeparatorRow as _SeparatorRow
 
@@ -76,6 +76,19 @@ class _KeyFilter(QObject):
         self._pie_key = None
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Show and isinstance(obj, QMenu):
+            # Krita constructs a transient layer menu each time it opens.
+            try:
+                ids = {action.objectName() for action in obj.actions()}
+                if {'copy_layer_clipboard', 'duplicatelayer', 'merge_layer'} <= ids and 'tfm_save_asset' not in ids:
+                    app = Krita.instance()
+                    doc = app.activeDocument()
+                    layer = doc.activeNode() if doc else None
+                    save = app.action('tfm_save_asset')
+                    if layer and layer.type() == 'filterlayer' and save and save.isEnabled() and save.isVisible():
+                        obj.addAction(save)
+            except (AttributeError, RuntimeError):
+                pass
         if event.type() == QEvent.Type.KeyPress:
             if event.isAutoRepeat():
                 return False  # ignore key auto-repeat while held (prevents re-triggering)
@@ -243,7 +256,7 @@ class TfmExtension(Extension):
         for records in load_overrides().values():
             for rec in records:
                 if rec.get("key") in mine:
-                    wanted[rec.get("id")] = rec
+                    wanted.setdefault(rec.get("id"), set()).add(rec["key"])
         if not wanted:
             return
         try:
@@ -269,15 +282,15 @@ class TfmExtension(Extension):
                     held = [] if s.isEmpty() else [s.toString(QKeySequence.SequenceFormat.PortableText)]
                 except Exception:
                     held = []
-            if rec.get("key") not in held:
+            if not rec.intersection(held):
                 continue          # the user rebound it: not ours to touch
             try:
-                a.setShortcuts([])
-            except Exception:
-                pass
-            if path is not None:
-                unbind(path, oid)
-            print("tfm: re-took %s from %s" % (rec.get("key"), oid))
+                remaining = [key for key in held if key not in rec]
+                a.setShortcuts([QKeySequence(key) for key in remaining])
+                if path is not None:
+                    restore(path, {oid: "; ".join(remaining) or "none"})
+            except RuntimeError:
+                continue
 
     def _list_index_by_name(self, name):
         for i, lst in enumerate(load_lists()):
@@ -769,17 +782,17 @@ class TfmExtension(Extension):
         from ..manager import assets_enabled, _assets_docks
         if not assets_enabled():
             return
-        for dock in _assets_docks():
-            saver = getattr(dock, "_save_active_asset", None)
-            if saver is not None:
-                saver()
-                return
-        self.show_assets()
-        for dock in _assets_docks():
-            saver = getattr(dock, "_save_active_asset", None)
-            if saver is not None:
-                saver()
-                return
+        window = Krita.instance().activeWindow()
+        for attempt in range(2):
+            for dock in _assets_docks():
+                if window and dock.window() != window.qwindow() and not dock.isFloating():
+                    continue
+                saver = getattr(dock, '_save_active_asset', None)
+                if saver is not None and dock._document() == Krita.instance().activeDocument():
+                    saver()
+                    return
+            if attempt == 0:
+                self.show_assets()
 
     def show_image_search(self, *_):
         from ..manager import search_enabled

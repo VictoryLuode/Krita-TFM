@@ -1,14 +1,15 @@
 # Candidate build, installation and rollback
 
-This is the 0.1.11 build prepared for user testing. Live-host interaction acceptance
-remains separate from the automated checks. Use the matching deployment record
-to determine whether a particular installation has been updated.
+This build is version 0.1.12. Check the batch ID and `live_host`
+entry in `VALIDATION.json` for the verified program files and the scope of
+interactive testing. Use the matching deployment record to identify the
+installed build.
 
 ## Build and verify
 
 Run `python native/fx/build.py` with the configured Krita 5.3 Qt5 reference graph,
 LLVM-MinGW, CMake, Ninja and glslang available. The build regenerates the canonical
-filter metadata and all eight Vulkan shaders before compiling. The actual
+filter metadata and the Vulkan shaders before compiling. The actual
 vendored inference libraries are rebuilt in a private CMake tree. The selection
 kernel is compiled in the same candidate batch as the DLL and worker.
 

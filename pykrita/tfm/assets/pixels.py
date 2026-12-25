@@ -33,6 +33,47 @@ def qimage_from_bgra8(raw, width, height):
     return image.copy()
 
 
+def layer_space(node, doc):
+    """Read the layer's own pixel format. Mixed-depth documents are valid."""
+    source = node if callable(getattr(node, 'colorModel', None)) else doc
+    profile = getattr(source, 'colorProfile', lambda: '')() or ''
+    return dict(model=source.colorModel(), depth=source.colorDepth(), profile=profile)
+
+
+def layer_image(data, width, height, space):
+    from ..menus.qtcompat import QImage
+
+    if space.get('model') != 'RGBA' or width < 1 or height < 1:
+        return None
+    if space.get('depth') == 'U8' and len(data) == width * height * 4:
+        return qimage_from_bgra8(data, width, height)
+    if space.get('depth') == 'U16' and len(data) == width * height * 8:
+        # Krita stores BGRA words. Qt PNG expects straight RGBA words.
+        return QImage(data, width, height, width * 8, QImage.Format.Format_RGBA64).rgbSwapped()
+    return None
+
+
+def prepare_layer(node, doc, saved=None):
+    """Preserve an asset's native layer space and let Krita composite across profiles."""
+    from .store import AssetError
+
+    target = layer_space(node, doc)
+    if target['model'] != 'RGBA' or target['depth'] not in ('U8', 'U16'):
+        raise AssetError('Paint assets require an RGBA 8-bit or 16-bit destination.')
+    if not saved:
+        return target['depth']  # untagged and legacy images
+    if (not isinstance(saved, dict) or saved.get('model') != 'RGBA'
+            or saved.get('depth') not in ('U8', 'U16')):
+        raise AssetError('Unsupported asset color space.')
+    profile = saved.get('profile') or target['profile']
+    if profile != target['profile'] or saved['depth'] != target['depth']:
+        expected = dict(model='RGBA', depth=saved['depth'], profile=profile)
+        if (not profile or not node.setColorSpace('RGBA', saved['depth'], profile)
+                or layer_space(node, doc) != expected):
+            raise AssetError('Could not restore the asset color space. Check the installed ICC profiles.')
+    return saved['depth']
+
+
 def paint_bytes(image, depth):
     if image is None or image.isNull():
         return b"", 0, 0

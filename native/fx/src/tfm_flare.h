@@ -7,8 +7,11 @@ class KisFilterLensFlare final : public KisFilter
 public:
     KisFilterLensFlare();
     static KoID id() { return KoID("tfm_lens_flare", i18n("Lens Flare")); }
+    KisFilterConfigurationSP factoryConfiguration(KisResourcesInterfaceSP) const override;
     KisFilterConfigurationSP defaultConfiguration(KisResourcesInterfaceSP) const override;
     KisConfigWidget *createConfigurationWidget(QWidget *, const KisPaintDeviceSP, bool) const override;
+    QRect neededRect(const QRect &, const KisFilterConfigurationSP, int lod) const override;
+    QRect changedRect(const QRect &, const KisFilterConfigurationSP, int lod) const override;
     void processImpl(KisPaintDeviceSP, const QRect &, const KisFilterConfigurationSP, KoUpdater *) const override;
 };
 

@@ -5,7 +5,7 @@
 
 namespace tfm::bloom {
 inline EncodedRgbaImage renderFloat(const EncodedRgbaImage &source,double threshold,int radius,
-                                   double strength,double softness,bool diffusion,KoUpdater *updater)
+                                   double strength,double softness,bool diffusion,KoUpdater *updater,double warmth = 0.)
 {
     auto output=source;
     float *dst=output.pixels.data();
@@ -13,6 +13,7 @@ inline EncodedRgbaImage renderFloat(const EncodedRgbaImage &source,double thresh
     const int width=source.width,height=source.height;
     const double denom=std::max(.001,1.0-threshold);
     if(diffusion) {
+        const auto cancelled = [updater]{ return updater && updater->interrupted(); };
         QVector<Light> light(width*height),temp(light.size());
         for(int y=0;y<height;++y) {
             if(updater && updater->interrupted()) return {};
@@ -28,16 +29,20 @@ inline EncodedRgbaImage renderFloat(const EncodedRgbaImage &source,double thresh
         for(int level=0;level<blurPasses;++level) {
             if(updater && updater->interrupted()) return {};
             const int r=levelRadius(radius,level);
-            boxPass(light,temp,width,height,r,true);
+            if(!boxPass(light,temp,width,height,r,true,cancelled)) return {};
             if(updater && updater->interrupted()) return {};
-            boxPass(temp,light,width,height,r,false);
+            if(!boxPass(temp,light,width,height,r,false,cancelled)) return {};
             const double w=weights[level];
             for(int i=0;i<accum.size();++i) accum[i]=accum[i]+light[i]*w;
         }
+        const auto transmission = warmTransmission(warmth, strength);
         for(int i=0;i<width*height;++i) {
+            if((i & 65535) == 0 && cancelled()) return {};
             if(!dst[i*4+3]) continue;
             const auto glow=accum[i]*std::clamp(strength,0.0,2.0);
-            dst[i*4]+=float(glow.r); dst[i*4+1]+=float(glow.g); dst[i*4+2]+=float(glow.b);
+            dst[i*4] += float(glow.r);
+            dst[i*4+1] = (dst[i*4+1] + float(glow.g)) * transmission.green;
+            dst[i*4+2] = (dst[i*4+2] + float(glow.b)) * transmission.blue;
         }
     } else {
         const int step=std::max(1,radius/8);

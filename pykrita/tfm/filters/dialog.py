@@ -202,6 +202,15 @@ class FilterSettingsDialog(QWidget):
         ))
         apply_muted_label(restart_note)
         left.addWidget(restart_note)
+        legacy = sorted(self._managed - {entry['id'] for entry in FILTERS})
+        if legacy:
+            note = QLabel(tr('Unavailable filters ({}) will be removed from the active list on save.',
+                             '有 {} 个旧滤镜已不可用，保存时将从启用列表移除。').format(len(legacy)))
+            note.setToolTip('\n'.join(legacy))
+            note.setWordWrap(True)
+            apply_warning_label(note)
+            left.addWidget(note)
+            self._legacy_note = note
         self._restart_banner = QLabel("")
         self._restart_banner.setWordWrap(True)
         self._restart_banner.hide()
@@ -438,12 +447,13 @@ class FilterSettingsDialog(QWidget):
         if vulkan:
             control = QComboBox()
             for label, value in (
-                (tr("Default (Settings)", "默认（设置）"), "auto"),
+                (tr("Default (Settings)", "默认（设置）"), "inherit"),
+                (tr("Auto (independent)", "自动（独立）"), "auto"),
                 (tr("CPU", "CPU"), "cpu"),
                 (tr("GPU (Vulkan)", "GPU（Vulkan）"), "gpu"),
             ):
                 control.addItem(label, value)
-            current = self._pending.get("filter_backends", {}).get(ident, "auto")
+            current = self._pending.get("filter_backends", {}).get(ident, "inherit")
             control.setCurrentIndex(max(0, control.findData(current)))
             control.setToolTip(tr(
                 "Per-filter compute path. Default follows Settings → Default filter backend.",
@@ -486,13 +496,19 @@ class FilterSettingsDialog(QWidget):
         self._parameter_scroll.setWidget(container)
 
     def _set_default(self, ident, key, value):
-        self._pending["filter_defaults"].setdefault(ident, {})[key] = value
+        values = self._pending["filter_defaults"].setdefault(ident, {})
+        values[key] = value
+        if ident == 'tfm_filmgrain' and key != 'preset':
+            values['preset'] = 'custom'
+            preset = self._parameter_controls.get('preset')
+            if preset is not None:
+                preset.setCurrentIndex(preset.findData('custom'))
 
     def _set_backend(self, ident, value):
         backends = self._pending.setdefault("filter_backends", {})
-        if value in (None, "auto"):
+        if value in (None, "inherit"):
             backends.pop(ident, None)
-        elif value in ("cpu", "gpu"):
+        elif value in ("cpu", "gpu", "auto"):
             backends[ident] = value
 
     def _restore_selected_defaults(self):
@@ -609,6 +625,8 @@ class FilterSettingsDialog(QWidget):
                   ("managed_filters", "filter_categories", "enabled_filters",
                    "filter_defaults", "filter_backends")}
         if settings.save(values):
+            if hasattr(self, '_legacy_note'):
+                self._legacy_note.hide()
             self._saved_filter_state = self._filter_state()
             self._update_restart_banner()
             self._status.setText(tr(

@@ -13,18 +13,43 @@ Custom **menus**, **native filters**, **Advanced Selection**, and an **asset lib
 
 ## Highlights
 
-- **Custom menus** — multi-list popups (list or pie), nested items, per-list shortcuts, import / export.
-- **Native filters** — Bloom, Film Grain, flares, light leaks, Guided Color Match, Background Removal, motion / focus blur, and more via `kritatfm.dll`.
-- **Vulkan compute** — GPU work runs in `tfm_vulkan_worker.exe` (out of process). Global default in Settings; per-filter **Compute backend** override.
-- **Advanced Selection** — luminance / channel / sampled-color ranges with live preview.
-- **Asset Library** — categorized cutouts onto the canvas; save the active layer as an asset.
-- **Quick Image Search** · **Layer Color Space** — optional tools you can enable under Configure TFM → Tools.
+- **Custom menus** — create lists or pie menus, nest items, assign shortcuts and import or export your layout.
+- **Native filters** — adjust Bloom, Film Grain, Lens Flare, Anamorphic Flare, Guided Color Match, Background Removal and blur effects through `kritatfm.dll`.
+- **Vulkan compute** — GPU work runs in a separate `tfm_vulkan_worker.exe` process. Set a global preference or choose a backend for a single filter.
+- **Advanced Selection** — preview and refine luminance, channel or sampled-color selections. Apply a selection or add a transparency mask.
+- **Asset Library** — store and reuse paint layers, filter layers and groups. Filter the current folder by name, tags or favorites.
+- **Quick Image Search** and **Layer Color Space** are optional tools under Configure TFM → Tools.
 
-## What's new in 0.1.11
+## Working with existing artwork
 
-- Advanced Selection computes luminance in the background on large canvases. Replace reuses the preview mask when the pixels and selection parameters still match.
-- Auto prefers CPU for 8-bit film grain through 16,777,216 pixels. Other lightweight filters use CPU for small regions while the Vulkan worker is cold. Explicit GPU prefers Vulkan. Settings GPU memory budget defaults to 1024 MB.
-- The Asset Library combines consecutive Ctrl+wheel zoom steps into a single layout update and keeps the current asset in view.
+New 8-bit filters use the same RGB order as high-depth images. Older configurations keep their original channel order. Where available, clear **Preserve legacy 8-bit colors** to update a filter after checking the preview.
+
+### Reuse an editable asset
+
+Save a layer or group to the library. Drag it onto the canvas to center it at the drop point, or choose **Insert at original position** for saved coordinates. **Insert at view center** uses the current view. Review the list of unsupported nodes before accepting a partial save. If a damaged package still has its separate preview, you can explicitly import that image as a flat copy. Encoding editable packages runs in the background after Krita supplies the layer data.
+
+- Editable groups, local filter layers, masked layers and raw paint data use a `.png.tfmasset` package alongside the PNG preview. The package includes its own preview and can be dropped into the library on its own. The separate PNG only provides a flattened image.
+- Ordinary PNG assets can have a `.png.json` file for placement and color settings. Older editable JSON assets remain readable. Keep the image and its companion files together when moving them outside the library.
+- Favorites, tags and source links live in an optional `.png.tfm-tags.json` file. In Quick Image Search, right-click a loaded preview and choose **Save to Asset Library** to add it to **References** with the available title and source.
+- RGBA 16-bit assets keep their precision. Raw floating-point and other native data require a matching color model, depth and installed ICC profile. ICC files are not embedded.
+
+### Refine a selection
+
+Choose **Sample canvas** and click to start a color sample. Shift-click includes another color and Alt-click excludes one. Press Esc to leave sampling. Use **Grow / shrink**, **Feather** and **Contrast** to refine the edge. Preview **Replace**, **Add**, **Subtract** or **Intersect** before applying. **Create Transparency Mask** uses the combined preview on the active layer and keeps the current selection. Sampling uses an 8-bit display projection.
+
+### Tune effects and shortcuts
+
+- **Compute backend** offers **Default (Settings)** to follow the global choice and **Auto (independent)** to let one filter decide. For new Bloom configurations, Auto favors CPU for diffusion on standard 8-bit sRGB images. Other color formats use the same preference from 3840 × 2160 pixels upward. An explicit GPU choice still requests Vulkan within device and memory limits.
+- Bloom keeps manual controls. With diffusion enabled, the optional **Quick preview** shows an approximate composite, highlights or glow in a small thumbnail. Check the full canvas for final color and detail. **Lens warmth** tints the full image.
+- Lens Flare has **Edge light falloff** in its detailed controls. Film Grain has separate tonal weights for shadows, midtones and highlights. Guided Color Match can protect near-neutral colors.
+- In the menu editor, find menus or commands, copy or paste items from the context menu, and undo or redo edits before saving. A shortcut takeover keeps the other bindings on the original action. **Recovery** can restore a binding even after its menu has been removed.
+
+## What's new in 0.1.12
+
+- Editable assets use portable `.tfmasset` packages that preserve nested transparency masks, local filter coverage and raw pixel blocks, with drop-point or original-coordinate placement, folder search, tag editing and sending image search previews to **References**.
+- Menu editor adds command/menu search, item copy/paste, undo/redo before saving, alternate-shortcut preservation during takeover and per-menu binding recovery.
+- Filters add independent per-filter **Auto** backend selection, Bloom quick preview (composite / highlights / glow), tonal Film Grain weights, Lens Flare edge light falloff, neutral protection in Guided Color Match and CPU thread control for Background Removal.
+- Advanced Selection adds canvas color sampling (Shift to include, Alt to exclude), edge refinement (grow/shrink, feather, contrast), combined selection previews and creating a transparency mask while keeping the active selection.
 
 Full changelog: [RELEASE_NOTES.md](RELEASE_NOTES.md).
 

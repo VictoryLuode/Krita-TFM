@@ -4,12 +4,7 @@
 #include "tfm_vulkan.h"
 #include "tfm_bloom_legacy_spv.h"
 #include "tfm_bloom_legacy_float_spv.h"
-#include "tfm_bloom_extract_spv.h"
-#include "tfm_bloom_extract_float_spv.h"
-#include "tfm_bloom_box_spv.h"
-#include "tfm_bloom_box_float_spv.h"
-#include "tfm_bloom_composite_spv.h"
-#include "tfm_bloom_composite_float_spv.h"
+#include "tfm_bloom_dispatch.h"
 
 #include <cmath>
 #include <cstdint>
@@ -25,23 +20,6 @@ struct LegacyShaderParameters {
     float threshold, strength;
 };
 static_assert(sizeof(LegacyShaderParameters) == 40, "Bloom legacy shader parameter layout mismatch");
-
-struct ExtractParameters {
-    std::int32_t width, height, padding;
-    float threshold, softness, invDenom;
-};
-static_assert(sizeof(ExtractParameters) == 24, "Bloom extract parameter layout mismatch");
-
-struct BoxParameters {
-    std::int32_t width, height, radius, horizontal;
-};
-static_assert(sizeof(BoxParameters) == 16, "Bloom box parameter layout mismatch");
-
-struct CompositeAuxHeader {
-    std::int32_t width, height, padding;
-    float strength;
-};
-static_assert(sizeof(CompositeAuxHeader) == 16, "Bloom composite header layout mismatch");
 
 TfmVulkan &vulkanInstance()
 {
@@ -86,18 +64,8 @@ bool dispatchOne(const std::vector<std::uint32_t> &spirv, const void *input, std
     return true;
 }
 
-std::vector<std::uint8_t> makeCompositeAux(int width, int height, double strength,
-                                           const std::vector<std::uint8_t> &light)
-{
-    CompositeAuxHeader header{width, height, 0, float(strength)};
-    std::vector<std::uint8_t> aux(sizeof(CompositeAuxHeader) + light.size());
-    std::memcpy(aux.data(), &header, sizeof(header));
-    std::memcpy(aux.data() + sizeof(header), light.data(), light.size());
-    return aux;
-}
-
 bool diffusePipeline(const void *source, std::size_t sourceBytes, bool isFloat, int width, int height,
-                     double threshold, int radius, double strength, double softness,
+                     double threshold, int radius, double strength, double softness, double warmth,
                      std::vector<std::uint8_t> &output, QString &reason,
                      const std::function<bool()> &cancelled)
 {
@@ -109,56 +77,15 @@ bool diffusePipeline(const void *source, std::size_t sourceBytes, bool isFloat, 
         reason = tfm::gpuMemoryBudgetExceeded(QStringLiteral("Bloom diffusion buffers"));
         return false;
     }
-  radius = tfm::bloom::boundedRadius(radius);
-    threshold = std::clamp(threshold, 0.0, 1.0);
-    softness = std::clamp(softness, 0.0, 1.0);
-    ExtractParameters extract{width, height, 0, float(threshold), float(softness),
-                              float(1.0 / std::max(0.001, 1.0 - threshold))};
-    std::vector<std::uint32_t> extractSpv;
-    std::vector<std::uint32_t> boxSpv;
-    std::vector<std::uint32_t> compositeSpv;
-    if (isFloat) {
-        extractSpv.assign(std::begin(kBloomExtractFloatSpv), std::end(kBloomExtractFloatSpv));
-        boxSpv.assign(std::begin(kBloomBoxFloatSpv), std::end(kBloomBoxFloatSpv));
-        compositeSpv.assign(std::begin(kBloomCompositeFloatSpv), std::end(kBloomCompositeFloatSpv));
-    } else {
-        extractSpv.assign(std::begin(kBloomExtractSpv), std::end(kBloomExtractSpv));
-        boxSpv.assign(std::begin(kBloomBoxSpv), std::end(kBloomBoxSpv));
-        compositeSpv.assign(std::begin(kBloomCompositeSpv), std::end(kBloomCompositeSpv));
-    }
-    std::vector<std::uint8_t> lightA(lightBytes), lightB(lightBytes);
+    threshold = std::clamp(threshold, 0., 1.);
+    const auto transmission = tfm::bloom::warmTransmission(warmth, strength);
+    DiffusionJob job{width, height, int(isFloat), {}, float(threshold), float(std::clamp(softness, 0., 1.)),
+                     float(1. / std::max(.001, 1.-threshold)), float(strength), transmission.green, transmission.blue};
+    static_assert(tfm::bloom::blurPasses == 3);
+    for (int i=0; i<3; ++i) job.radii[i] = tfm::bloom::levelRadius(radius, i);
     auto dispatch = gridFor(width, height);
-    if (!dispatchOne(extractSpv, source, sourceBytes, &extract, sizeof(extract), lightBytes,
-                     dispatch, lightA, reason, cancelled)) {
-        return false;
-    }
-    // Match CPU multi-scale diffusion: grow the box radius each level and
-    // accumulate weighted glow into lightB, then composite from lightB.
-    std::vector<std::uint8_t> lightAccum(lightBytes, 0);
-    constexpr float weights[tfm::bloom::blurPasses] = {0.45f, 0.35f, 0.20f};
-    for (int level = 0; level < tfm::bloom::blurPasses; ++level) {
-        const int levelR = tfm::bloom::levelRadius(radius, level);
-        BoxParameters boxH{width, height, levelR, 1};
-        if (!dispatchOne(boxSpv, lightA.data(), lightBytes, &boxH, sizeof(boxH), lightBytes,
-                         dispatch, lightB, reason, cancelled)) {
-            return false;
-        }
-        BoxParameters boxV{width, height, levelR, 0};
-        if (!dispatchOne(boxSpv, lightB.data(), lightBytes, &boxV, sizeof(boxV), lightBytes,
-                         dispatch, lightA, reason, cancelled)) {
-            return false;
-        }
-        const float w = weights[level];
-        auto *accum = reinterpret_cast<float *>(lightAccum.data());
-        const auto *src = reinterpret_cast<const float *>(lightA.data());
-        for (std::uint64_t i = 0; i < pixels * 3u; ++i) accum[i] += src[i] * w;
-    }
-    const auto aux = makeCompositeAux(width, height, strength, lightAccum);
-    if (!dispatchOne(compositeSpv, source, sourceBytes, aux.data(), aux.size(), imageBytes,
-                     dispatch, output, reason, cancelled)) {
-        return false;
-    }
-    return true;
+    dispatch.bloomDiffusion = true;
+    return dispatchOne({}, source, sourceBytes, &job, sizeof(job), imageBytes, dispatch, output, reason, cancelled);
 }
 } // namespace
 
@@ -193,6 +120,10 @@ bool renderLegacy(const QImage &source, const QRect &outputRect, double threshol
             return false;
         }
         output = QImage(outputRect.size(), QImage::Format_ARGB32);
+        if (output.isNull()) {
+            reason = QStringLiteral("Bloom output allocation failed");
+            return false;
+        }
         std::memcpy(output.bits(), result.data(), outputBytes);
         deviceName = QString::fromStdString(vulkanInstance().deviceName());
         return true;
@@ -251,7 +182,7 @@ bool renderLegacyFloat(const tfm::EncodedRgbaImage &source, const QRect &outputR
 }
 
 bool renderDiffuse(const QImage &source, double threshold, int radius, double strength,
-                   double softness, QImage &output, QString &reason, QString &deviceName,
+                   double softness, double warmth, QImage &output, QString &reason, QString &deviceName,
                    const std::function<bool()> &cancelled)
 {
     reason.clear();
@@ -266,10 +197,14 @@ bool renderDiffuse(const QImage &source, double threshold, int radius, double st
     try {
         std::vector<std::uint8_t> result;
         if (!diffusePipeline(dense.constBits(), inputBytes, false, dense.width(), dense.height(),
-                             threshold, radius, strength, softness, result, reason, cancelled)) {
+                             threshold, radius, strength, softness, warmth, result, reason, cancelled)) {
             return false;
         }
         output = QImage(dense.size(), QImage::Format_ARGB32);
+        if (output.isNull()) {
+            reason = QStringLiteral("Bloom output allocation failed");
+            return false;
+        }
         std::memcpy(output.bits(), result.data(), inputBytes);
         deviceName = QString::fromStdString(vulkanInstance().deviceName());
         return true;
@@ -280,7 +215,7 @@ bool renderDiffuse(const QImage &source, double threshold, int radius, double st
 }
 
 bool renderDiffuseFloat(const tfm::EncodedRgbaImage &source, double threshold, int radius,
-                        double strength, double softness, tfm::EncodedRgbaImage &output,
+                        double strength, double softness, double warmth, tfm::EncodedRgbaImage &output,
                         QString &reason, QString &deviceName,
                         const std::function<bool()> &cancelled)
 {
@@ -295,7 +230,7 @@ bool renderDiffuseFloat(const tfm::EncodedRgbaImage &source, double threshold, i
     try {
         std::vector<std::uint8_t> result;
         if (!diffusePipeline(source.pixels.constData(), inputBytes, true, source.width, source.height,
-                             threshold, radius, strength, softness, result, reason, cancelled)) {
+                             threshold, radius, strength, softness, warmth, result, reason, cancelled)) {
             return false;
         }
         tfm::EncodedRgbaImage out;

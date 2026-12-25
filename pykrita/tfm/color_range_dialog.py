@@ -8,7 +8,7 @@ from .menus.qtcompat import (
 )
 from .i18n import tr
 from .color_range_native import channel_mask as native_channel_mask
-from .color_range_native import combine as native_combine
+from .color_range_native import combine as native_combine, refine
 from .color_range_native import mask as native_mask
 from .color_range_native import perceptual as native_perceptual
 from .color_range_overlay import ColorRangeOverlay
@@ -18,11 +18,17 @@ from .color_range import (
 )
 
 def _calculate_mask(source, luminance, key):
+    base, samples, grow, feather, contrast = key
+    raw = _base_mask(source, luminance, base, samples)
+    return refine(raw, source.width(), source.height(), grow, feather, contrast)
+
+
+def _base_mask(source, luminance, key, samples):
     mode, threshold, enabled, tolerance, softness, inverted, rgba = key
     options = dict(threshold_enabled=enabled, tolerance=tolerance, softness=softness)
     if mode == 'color':
         target = QColor.fromRgba(rgba)
-        samples = [(target.red(), target.green(), target.blue(), .5, .5, True)]
+        samples = samples or [(target.red(), target.green(), target.blue(), .5, .5, True)]
         return native_mask(source, samples, max(1, round(threshold * 200 / 255)),
                            False, 1.0, inverted, **options)
     if mode.startswith('hue_') or mode in ('skin', 'highlights', 'midtones', 'shadows'):
@@ -78,6 +84,23 @@ class ColorRangeDialog(QDialog):
         self.color_button = QPushButton(tr('Choose Color…', '选择颜色…'))
         self.color_button.clicked.connect(self.choose_color)
         self.color_button.setVisible(False)
+        self.samples = []
+        self.picker = QPushButton(tr('Sample canvas', '画布取样'))
+        self.picker.setCheckable(True)
+        self.picker.setToolTip(tr('Click to replace, Shift adds, Alt excludes. Esc exits sampling.',
+                                  '单击替换，Shift 添加，Alt 排除，Esc 退出取样。'))
+        self.picker.toggled.connect(self._sampling)
+        self.grow = QSpinBox()
+        self.grow.setRange(-64, 64)
+        self.feather = QSpinBox()
+        self.feather.setRange(0, 64)
+        self.contrast = QSpinBox()
+        self.contrast.setRange(0, 100)
+        self.contrast.setSuffix('%')
+        self.combination = QComboBox()
+        for label, mode in [(tr('Replace', '替换'), 'replace'), (tr('Add', '添加'), 'add'),
+                            (tr('Subtract', '减去'), 'subtract'), (tr('Intersect', '交集'), 'intersect')]:
+            self.combination.addItem(label, mode)
         self.preview = QLabel()
         self.preview.setFixedSize(300, 220)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -134,7 +157,24 @@ class ColorRangeDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
         layout.addWidget(self.mask_mode)
-        layout.addWidget(self.color_button)
+        colors = QHBoxLayout()
+        colors.addWidget(self.color_button)
+        colors.addWidget(self.picker)
+        layout.addLayout(colors)
+        row = QHBoxLayout()
+        for label, box in [(tr('Grow / shrink', '扩展 / 收缩'), self.grow),
+                           (tr('Feather', '羽化'), self.feather), (tr('Contrast', '对比度'), self.contrast)]:
+            row.addWidget(QLabel(label))
+            row.addWidget(box)
+            box.valueChanged.connect(self.schedule_refresh)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr('Preview operation', '预览运算')))
+        row.addWidget(self.combination)
+        self.combination.currentIndexChanged.connect(self.schedule_refresh)
+        self.target_info = QLabel()
+        row.addWidget(self.target_info, 1)
+        layout.addLayout(row)
         row = QHBoxLayout(); row.addWidget(self.threshold_enabled); row.addWidget(self.slider, 1); row.addWidget(self.threshold); layout.addLayout(row)
         row = QHBoxLayout(); row.addWidget(self.tolerance_enabled); row.addWidget(self.tolerance_slider, 1); row.addWidget(self.tolerance); layout.addLayout(row)
         row = QHBoxLayout(); row.addWidget(self.softness_enabled); row.addWidget(self.softness_slider, 1); row.addWidget(self.softness); layout.addLayout(row)
@@ -170,13 +210,20 @@ class ColorRangeDialog(QDialog):
         buttons.addWidget(self.select_button)
         buttons.addWidget(self.deselect_button)
         buttons.addWidget(self.clean_button)
-        buttons.addWidget(self.refresh_source_button)
         layout.addLayout(buttons)
+        output_row = QHBoxLayout()
+        output_row.addWidget(self.refresh_source_button)
+        self.mask_button = QPushButton(tr('Create Transparency Mask', '生成透明度蒙版'))
+        self.mask_button.setToolTip(tr('Use the preview on the active layer and keep the selection.',
+                                       '将预览结果用作当前图层的透明度蒙版，保留已有选区。'))
+        self.mask_button.clicked.connect(lambda: self.apply_mode(self.combination.currentData(), close=True, as_mask=True))
+        output_row.addWidget(self.mask_button)
+        layout.addLayout(output_row)
         layout.addWidget(self.source_status)
         box = QDialogButtonBox(_enum(QDialogButtonBox, 'Ok') | _enum(QDialogButtonBox, 'Cancel'))
         ok_button = box.button(_enum(QDialogButtonBox, 'Ok'))
         if ok_button is not None:
-            ok_button.setText(tr('Replace and Close', '替换并关闭'))
+            ok_button.setText(tr('Apply preview and close', '应用预览并关闭'))
         box.accepted.connect(self.apply); box.rejected.connect(self.reject); layout.addWidget(box)
         self.timer = QTimer(self); self.timer.setSingleShot(True); self.timer.timeout.connect(self.refresh)
         self._preview_image = QImage()
@@ -311,19 +358,63 @@ class ColorRangeDialog(QDialog):
     def change_mode(self, *args):
         color_mode = self.mask_mode.currentData() == 'color'
         self.color_button.setVisible(color_mode)
+        self.picker.setVisible(color_mode)
+        if not color_mode:
+            self.picker.setChecked(False)
         self.threshold_enabled.setText(tr('Threshold', '阈值'))
         self.schedule_refresh()
+
+    def _sampling(self, enabled):
+        if enabled and self.overlay is None:
+            self.update_canvas_preview()
+        if self.overlay is None:
+            self.picker.setChecked(False)
+            return
+        self.overlay.sample_callback = self._sample_canvas if enabled else None
+        self.overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not enabled)
+        if enabled:
+            self.overlay.setCursor(_enum(Qt, 'CrossCursor'))
+        else:
+            self.overlay.unsetCursor()
+
+    def _sample_canvas(self, x, y, modifiers):
+        if not self.source.rect().contains(x, y):
+            return
+        color = self.source.pixelColor(x, y)
+        remove = bool(modifiers & Qt.KeyboardModifier.AltModifier)
+        add = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        if not (remove or add):
+            self.samples.clear()
+        if not self.samples and (remove or add):
+            c = self.target_color
+            self.samples.append((c.red(), c.green(), c.blue(), .5, .5, True))
+        if len(self.samples) >= 32:
+            self.source_status.setText(tr('Up to 32 samples.', '最多支持 32 个采样点。'))
+            return
+        self.samples.append((color.red(), color.green(), color.blue(),
+                             (x + .5) / self.source.width(), (y + .5) / self.source.height(), not remove))
+        if not remove:
+            self.target_color = color
+        self.color_button.setText('{}  ({})'.format(self.target_color.name(), len(self.samples)))
+        self.schedule_refresh()
+
+    def keyPressEvent(self, event):
+        if self.picker.isChecked() and event.key() == Qt.Key.Key_Escape:
+            self.picker.setChecked(False)
+            return
+        super().keyPressEvent(event)
 
     def choose_color(self):
         color = QtWidgets.QColorDialog.getColor(
             self.target_color, self, tr('Mask Color', '蒙版颜色'))
         if color.isValid():
+            self.samples.clear()
             self.target_color = color
             self.color_button.setText(tr('Color: ', '颜色：') + color.name())
             self.schedule_refresh()
 
     def schedule_refresh(self, *args):
-        self.timer.start(150)
+        self.timer.start(65)
 
     def _canvas_for_view(self, window, view):
         if view is None:
@@ -381,6 +472,8 @@ class ColorRangeDialog(QDialog):
             self.refresh()
             self.overlay.show()
             self.overlay.raise_()
+            if self.picker.isChecked():
+                self._sampling(True)
         except (RuntimeError, ValueError, AttributeError) as error:
             self._remove_canvas_preview()
             self.preview_mode.blockSignals(True)
@@ -409,10 +502,11 @@ class ColorRangeDialog(QDialog):
         super().closeEvent(event)
 
     def _mask_key(self):
-        return (self.mask_mode.currentData(), self.threshold.value(), self.threshold_enabled.isChecked(),
+        base = (self.mask_mode.currentData(), self.threshold.value(), self.threshold_enabled.isChecked(),
                 self.tolerance.value() if self.tolerance_enabled.isChecked() else None,
                 self.softness.value() if self.softness_enabled.isChecked() else None,
                 self.invert.isChecked(), self.target_color.rgba())
+        return base, tuple(self.samples), self.grow.value(), self.feather.value(), self.contrast.value()
 
     def mask(self):
         key = self._mask_key()
@@ -470,7 +564,12 @@ class ColorRangeDialog(QDialog):
                     self._source_generation, self.source, self.luminance, key, self._preview_signals))
             return
         try:
-            mask = self.combined_mask()
+            mask = self.combined_mask(self.combination.currentData())
+            self.target_info.setText(tr("Projection · {} × {}", "合成图 · {} × {}").format(
+                self.source.width(), self.source.height()))
+            current = getattr(self.document, "activeNode", lambda: None)()
+            name = getattr(current, "name", lambda: "")()
+            self.mask_button.setToolTip(tr("Mask target: ", "蒙版目标：") + name)
             self._show_preview(mask)
             if self.overlay is not None:
                 self.overlay.set_mask(mask, self.source.width(), self.source.height(), self.preview_mode.currentData())
@@ -488,7 +587,7 @@ class ColorRangeDialog(QDialog):
             return result
         existing = self.document.selection()
         if existing is None:
-            old = bytes([255 if mode == 'subtract' else 0]) * len(result)
+            old = bytes([255 if mode in ('subtract', 'intersect') else 0]) * len(result)
         else:
             old = bytes(existing.pixelData(0, 0, self.source.width(), self.source.height()))
             if len(old) != len(result):
@@ -513,9 +612,9 @@ class ColorRangeDialog(QDialog):
         self.schedule_refresh()
 
     def apply(self):
-        self.apply_mode('replace', close=True)
+        self.apply_mode(self.combination.currentData(), close=True)
 
-    def apply_mode(self, mode, close=False):
+    def apply_mode(self, mode, close=False, as_mask=False):
         if Krita.instance().activeDocument() != self.document:
             QMessageBox.warning(self, TOOL_TITLE(), tr(
                 'The active document has changed.',
@@ -547,11 +646,24 @@ class ColorRangeDialog(QDialog):
             selection.invert()
             # Krita assigns a new parent to the global selection. Keep the
             # temporary selection mask as the sole owner of its pixel device.
-            self.document.setSelection(selection.duplicate())
-            self.document.waitForDone()
-            show_selection = Krita.instance().action('toggle_display_selection')
-            if show_selection is not None and not show_selection.isChecked():
-                show_selection.trigger()
+            if as_mask:
+                layer = self.document.activeNode()
+                if (not layer or not layer.type().endswith('layer') or layer.locked()
+                        or layer == self.document.rootNode()):
+                    raise ValueError(tr('Choose an unlocked layer.', '请选择未锁定的图层。'))
+                mask = self.document.createTransparencyMask(TOOL_TITLE())
+                if not mask:
+                    raise ValueError(tr('Could not create the mask.', '无法创建蒙版。'))
+                mask.setSelection(selection.duplicate())
+                if not layer.addChildNode(mask, None):
+                    raise ValueError(tr('Could not attach the mask.', '无法添加蒙版。'))
+                self.document.waitForDone()
+            else:
+                self.document.setSelection(selection.duplicate())
+                self.document.waitForDone()
+                show_selection = Krita.instance().action('toggle_display_selection')
+                if show_selection is not None and not show_selection.isChecked():
+                    show_selection.trigger()
             self.document.refreshProjection()
         except Exception as error:
             QMessageBox.warning(self, TOOL_TITLE(), str(error))

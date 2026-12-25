@@ -180,3 +180,58 @@ EXPORT int tfm_color_range(const uint8_t *pixels, int width, int height,
                                    fuzziness, localized, radius, invert, threshold_enabled,
                                    -1.0, -1.0, output);
 }
+
+/* Separable extrema and box blur. Edge windows are clipped to the canvas. */
+static void refine_axis(const uint8_t *src, uint8_t *dst, int w, int h,
+                        int radius, int vertical, int mode) {
+    const int length = vertical ? h : w, lines = vertical ? w : h;
+    const size_t step = vertical ? (size_t)w : 1;
+    for (int line = 0; line < lines; ++line) {
+        const size_t offset = vertical ? (size_t)line : (size_t)line * w;
+        const uint8_t *p = src + offset;
+        int queue[132], head = 0, tail = 0, next = 0, sum = 0;
+        for (int x = 0; x < length; ++x) {
+            int left = x > radius ? x - radius : 0;
+            if (mode && head < tail && queue[head % 132] < left) ++head;
+            if (!mode && x > radius) sum -= p[(left - 1) * step];
+            while (next < length && next - x <= radius) {
+                int v = p[next * step];
+                if (!mode) sum += v;
+                else {
+                    while (head < tail) {
+                        int last = p[queue[(tail - 1) % 132] * step];
+                        if (mode > 0 ? last > v : last < v) break;
+                        --tail;
+                    }
+                    queue[tail++ % 132] = next;
+                }
+                ++next;
+            }
+            dst[offset + x * step] = mode ? p[queue[head % 132] * step]
+                : (uint8_t)((sum + (next - left) / 2) / (next - left));
+        }
+    }
+}
+
+EXPORT int tfm_refine_selection(uint8_t *mask, uint8_t *scratch, int w, int h,
+                                 int grow, int feather, int contrast) {
+    if (!mask || !scratch || w < 1 || h < 1 || grow < -64 || grow > 64 ||
+        feather < 0 || feather > 64 || contrast < 0 || contrast > 100) return -1;
+    if (grow) {
+        const int radius = grow > 0 ? grow : -grow;
+        refine_axis(mask, scratch, w, h, radius, 0, grow);
+        refine_axis(scratch, mask, w, h, radius, 1, grow);
+    }
+    if (feather) {
+        refine_axis(mask, scratch, w, h, feather, 0, 0);
+        refine_axis(scratch, mask, w, h, feather, 1, 0);
+    }
+    if (contrast) {
+        const double factor = 100.0 / (101 - contrast);
+        for (size_t i = 0; i < (size_t)w * h; ++i) {
+            double v = (mask[i] - 127.5) * factor + 127.5;
+            mask[i] = v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + .5);
+        }
+    }
+    return 0;
+}

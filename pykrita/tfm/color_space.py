@@ -249,13 +249,20 @@ def run_convert(parent=None):
         tr("layer", "图层") if len(pending) == 1 else tr("layers", "图层"),
         preview,
     )
+    depths = {"U8": 8, "U16": 16, "F16": 16, "F32": 32}
+    reduced = [node for node in pending if space_of(node) and (
+        depths.get(space_of(node)[1], 0) > depths.get(target[1], 0) or
+        (space_of(node)[1].startswith("F") and target[1].startswith("U")))]
+    if reduced:
+        message += tr("\n\n{} layers may lose precision or HDR values. Save a copy first.",
+                      "\n\n{} 个图层可能丢失精度或 HDR 数值。建议先保存副本。").format(len(reduced))
     image = _document_space(document)
     if image and image != target:
         message += tr("\n\nThe image color space stays {}.", "\n\n图像色彩空间保持为 {}。").format(format_color_space(*image))
     buttons = QMessageBox.StandardButton
     if QMessageBox.question(
             parent, tr("Convert Layers", "转换图层"), message,
-            buttons.Yes | buttons.No, buttons.Yes) != buttons.Yes:
+            buttons.Yes | buttons.No, buttons.No if reduced else buttons.Yes) != buttons.Yes:
         return False
     QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
     try:

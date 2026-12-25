@@ -3,6 +3,7 @@
 import base64
 import os
 import tempfile
+import zlib
 
 from . import filter_asset, mask_asset, pixels
 from ..menus.qtcompat import QByteArray, QColor, QImage
@@ -23,8 +24,8 @@ def is_group_layer(node):
         return False
 
 
-def capture(node, doc, pixel_budget=64000000):
-    state = {"pixels": 0, "budget": int(pixel_budget), "skipped": []}
+def capture(node, doc, pixel_budget=64000000, binary=False):
+    state = {"pixels": 0, "budget": int(pixel_budget), "skipped": [], "binary": binary}
     payload = _capture_node(node, doc, state, 0)
     if payload is None or payload.get("kind") != KIND:
         raise AssetError("That layer group could not be saved.")
@@ -33,8 +34,8 @@ def capture(node, doc, pixel_budget=64000000):
     return payload
 
 
-def capture_paint(node, doc, pixel_budget=64000000):
-    state = {"pixels": 0, "budget": int(pixel_budget), "skipped": []}
+def capture_paint(node, doc, pixel_budget=64000000, binary=False):
+    state = {"pixels": 0, "budget": int(pixel_budget), "skipped": [], "binary": binary}
     payload = _capture_paint(node, doc, state)
     if payload is None or payload.get("kind") != PAINT_KIND:
         raise AssetError("That paint layer could not be saved.")
@@ -51,8 +52,7 @@ def create_paint_layer(doc, name, payload, parent, above):
     node = _create_paint_child(doc, name, payload)
     if node is None:
         raise AssetError("Could not create a paint layer.")
-    if not parent.addChildNode(node, above):
-        raise AssetError("Could not add the layer.")
+    mask_asset.insert_layer(parent, node, above)
     return node
 
 
@@ -76,8 +76,7 @@ def create_layer(doc, name, payload, parent, above):
     group = _create_node(doc, payload, override_name=name)
     if group is None:
         raise AssetError("Could not create a group layer.")
-    if not parent.addChildNode(group, above):
-        raise AssetError("Could not add the group layer.")
+    mask_asset.insert_layer(parent, group, above)
     return group
 
 
@@ -98,7 +97,7 @@ def _capture_node(node, doc, state, depth):
         state["skipped"].append(node.name() or kind)
         return None
     if kind == "filterlayer":
-        payload = filter_asset.capture(node, state=state)
+        payload = filter_asset.capture(node, state=state, doc=doc)
         _copy_common(node, payload)
         return payload
     if kind == "paintlayer":
@@ -121,11 +120,39 @@ def _capture_node(node, doc, state, depth):
         children = node.childNodes() or []
     except Exception:
         children = []
+    mask_asset.append_masks(node, payload, state)
     for child in children:
+        if mask_asset._type(child).endswith("mask"):
+            continue
         item = _capture_node(child, doc, state, depth + 1)
         if item is not None:
             payload["children"].append(item)
     return payload
+
+
+def _raw_size(space, width, height):
+    channels = {'RGBA': 4, 'GRAYA': 2, 'CMYKA': 5, 'LABA': 4, 'XYZA': 4, 'YCbCrA': 4}
+    sizes = {'U8': 1, 'U16': 2, 'F16': 2, 'F32': 4}
+    stride = channels.get(space.get('model'), 0) * sizes.get(space.get('depth'), 0)
+    if not stride or width < 1 or height < 1 or width * height > 64000000:
+        raise AssetError('Unsupported raw paint layer format or dimensions.')
+    return width * height * stride
+
+
+def _restore_raw(node, doc, payload):
+    space = payload.get('color_space')
+    if pixels.layer_space(node, doc) != space:
+        raise AssetError('Open a document with the same color model, depth and ICC profile as this asset.')
+    try:
+        width, height = int(payload['width']), int(payload['height'])
+        size = _raw_size(space, width, height)
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(base64.b64decode(payload['raw_zlib'], validate=True), size + 1)
+        if len(raw) != size or not decoder.eof or decoder.unused_data:
+            raise AssetError('Incomplete or oversized paint layer data.')
+        return raw, width, height
+    except (KeyError, TypeError, ValueError, zlib.error) as error:
+        raise AssetError('Invalid paint layer data.') from error
 
 
 def _capture_paint(node, doc, state):
@@ -152,15 +179,41 @@ def _capture_paint(node, doc, state):
             data = bytes(raw)
         except Exception as error:
             raise AssetError("Could not read a paint layer in that group.") from error
-        image = _pixels_to_image(doc, data, width, height)
+        payload['color_space'] = pixels.layer_space(node, doc)
+        if state.get("binary"):
+            if len(data) != _raw_size(payload['color_space'], width, height):
+                raise AssetError("Unexpected paint layer byte count.")
+            payload.update(width=width, height=height, _binary=data,
+                           x=int(bounds.x()), y=int(bounds.y()))
+            state["pixels"] += needed
+            mask_asset.append_masks(node, payload, state)
+            return payload
+        image = pixels.layer_image(data, width, height, payload['color_space'])
         if image is None or image.isNull():
-            raise AssetError("Could not read a paint layer in that group.")
+            if len(data) != _raw_size(payload['color_space'], width, height):
+                raise AssetError('Unexpected paint layer byte count.')
+            payload.update(width=width, height=height,
+                           raw_zlib=base64.b64encode(zlib.compress(data, 1)).decode('ascii'))
+        else:
+            payload["png"] = _image_to_png_b64(image)
         payload["x"] = int(bounds.x())
         payload["y"] = int(bounds.y())
-        payload["png"] = _image_to_png_b64(image)
         state["pixels"] += needed
     mask_asset.append_masks(node, payload, state)
     return payload
+
+
+def translated(payload, dx, dy):
+    """Translate all local pixel origins together without mutating the asset."""
+    result = dict(payload)
+    if "x" in result and "y" in result:
+        result.update(x=int(result["x"]) + dx, y=int(result["y"]) + dy)
+    if "coverage" in payload:
+        result["coverage"] = translated(payload["coverage"], dx, dy)
+    for key in ("children", "masks"):
+        if key in payload:
+            result[key] = [translated(item, dx, dy) for item in payload[key]]
+    return result
 
 
 def _create_node(doc, payload, override_name=None):
@@ -187,14 +240,15 @@ def _create_node(doc, payload, override_name=None):
             group.setCollapsed(bool(payload["collapsed"]))
         except Exception:
             pass
+    children = []
     for child_payload in payload.get("children") or []:
         if not isinstance(child_payload, dict):
-            continue
+            raise AssetError("Invalid child layer.")
         child = _create_node(doc, child_payload)
         if child is None:
-            continue
-        if not group.addChildNode(child, None):
-            raise AssetError("Could not rebuild a layer inside the group.")
+            raise AssetError("Unsupported child layer.")
+        children.append(child)
+    mask_asset.restore_masks(doc, group, payload, children)
     return group
 
 
@@ -211,8 +265,7 @@ def _create_filter_child(doc, name, payload):
     if not isinstance(properties, dict):
         properties = {}
     filter_asset._apply_properties(filt, properties)
-    selection = Selection()
-    selection.selectAll(doc.rootNode(), 255)
+    selection = filter_asset.selection_for(doc, payload)
     layer = doc.createFilterLayer(name, filt, selection)
     if layer is None:
         raise AssetError("Could not create a filter layer in the group.")
@@ -231,25 +284,33 @@ def _create_paint_child(doc, name, payload):
     node = doc.createNode(name, "paintlayer")
     if node is None:
         raise AssetError("Could not create a paint layer in the group.")
-    _apply_common(node, payload)
-    png = payload.get("png") or ""
-    if not png:
+    if '_binary' in payload:
+        width, height = int(payload['width']), int(payload['height'])
+        space = payload['color_space']
+        raw = payload['_binary']
+        if not isinstance(raw, bytes) or len(raw) != _raw_size(space, width, height):
+            raise AssetError("Invalid paint pixels.")
+        if space['model'] == 'RGBA' and space['depth'] in ('U8', 'U16'):
+            pixels.prepare_layer(node, doc, space)
+        elif pixels.layer_space(node, doc) != space:
+            raise AssetError("The asset requires the original color space and ICC profile.")
+    elif 'raw_zlib' in payload:
+        raw, width, height = _restore_raw(node, doc, payload)
+    elif payload.get('png'):
+        depth = pixels.prepare_layer(node, doc, payload.get('color_space'))
+        image = _png_b64_to_image(payload['png'])
+        if image is None or image.isNull():
+            raise AssetError('Could not restore a paint layer in the group.')
+        raw, width, height = pixels.paint_bytes(image, depth)
+    else:
+        _apply_common(node, payload)
+        mask_asset.restore_masks(doc, node, payload)
         return node
-    image = _png_b64_to_image(png)
-    if image is None or image.isNull():
-        raise AssetError("Could not restore a paint layer in the group.")
-    try:
-        depth = doc.colorDepth()
-    except Exception:
-        depth = "U8"
-    packed = pixels.paint_bytes(image, depth)
-    if not packed or packed[1] < 1:
-        raise AssetError("Could not restore a paint layer in the group.")
-    raw, width, height = packed
     x = int(payload.get("x") or 0)
     y = int(payload.get("y") or 0)
     if not node.setPixelData(pixels.qbytearray_from(raw), x, y, width, height):
         raise AssetError("Could not write a paint layer in the group.")
+    _apply_common(node, payload)
     mask_asset.restore_masks(doc, node, payload)
     return node
 
@@ -316,24 +377,8 @@ def _apply_common(node, payload):
             pass
 
 
-def _pixels_to_image(doc, data, width, height):
-    try:
-        model = doc.colorModel()
-        depth = doc.colorDepth()
-    except Exception:
-        return None
-    if model != "RGBA":
-        return None
-    if depth == "U8" and len(data) >= width * height * 4:
-        return pixels.qimage_from_bgra8(data[: width * height * 4], width, height)
-    if depth == "U16" and len(data) >= width * height * 8:
-        return pixels.qimage_from_bgra8(
-            pixels.downsample_u16_bgra(data[: width * height * 8]), width, height)
-    return None
-
-
 def _image_to_png_b64(image):
-    if image.format() != QImage.Format.Format_ARGB32:
+    if image.format() not in (QImage.Format.Format_ARGB32, QImage.Format.Format_RGBA64):
         image = image.convertToFormat(QImage.Format.Format_ARGB32)
     fd, temporary = tempfile.mkstemp(suffix=".png")
     os.close(fd)

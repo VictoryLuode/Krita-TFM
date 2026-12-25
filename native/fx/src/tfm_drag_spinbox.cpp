@@ -1,9 +1,12 @@
 #include "tfm_drag_spinbox.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QColor>
+#include <QContextMenuEvent>
 #include <QEvent>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
@@ -37,9 +40,12 @@ protected:
     {
         QPainter painter(this);
         const int filledWidth = qRound(width() * m_ratio);
-        painter.fillRect(rect(), QColor(QStringLiteral("#1e1e1e")));
+        const auto theme = parentWidget()->palette();
+        painter.fillRect(rect(), theme.base());
+        QColor fill = theme.highlight().color();
+        fill.setAlpha(130);
         painter.fillRect(QRect(0, 0, filledWidth, height()),
-                         QColor(QStringLiteral("#557b9f")));
+                         fill);
         painter.end();
         QLineEdit::paintEvent(event);
     }
@@ -69,6 +75,28 @@ void TfmDragSpinBox::refreshValueBar()
     updateValueBar();
 }
 
+void TfmDragSpinBox::addResetAction(double defaultValue, const QString &label)
+{
+    m_resetAction = new QAction(tr("Reset %1 to %2").arg(label, locale().toString(defaultValue, 'f', decimals())), this);
+    connect(m_resetAction, &QAction::triggered, this, [this, defaultValue] { setValue(defaultValue); });
+    setToolTip(toolTip() + tr(" Right-click to reset."));
+    refreshValueBar();
+}
+
+void TfmDragSpinBox::contextMenuEvent(QContextMenuEvent *event)
+{
+    if (!m_resetAction) {
+        QDoubleSpinBox::contextMenuEvent(event);
+        return;
+    }
+    auto *menu = lineEdit()->createStandardContextMenu();
+    menu->addSeparator();
+    menu->addAction(m_resetAction);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->popup(event->globalPos());
+    event->accept();
+}
+
 void TfmDragSpinBox::updateValueBar()
 {
     const double span = maximum() - minimum();
@@ -80,6 +108,10 @@ void TfmDragSpinBox::updateValueBar()
 bool TfmDragSpinBox::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched != lineEdit()) return QDoubleSpinBox::eventFilter(watched, event);
+    if (event->type() == QEvent::ContextMenu && m_resetAction) {
+        contextMenuEvent(static_cast<QContextMenuEvent *>(event));
+        return true;
+    }
     if (event->type() == QEvent::MouseButtonPress) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton) {
@@ -94,6 +126,7 @@ bool TfmDragSpinBox::eventFilter(QObject *watched, QEvent *event)
         const int dx = mouse->globalPos().x() - m_pressPosition.x();
         if (!m_dragging && std::abs(dx) >= QApplication::startDragDistance()) {
             m_dragging = true;
+            setProperty("tfmDragging", true);
             lineEdit()->deselect();
         }
         if (m_dragging) {
@@ -110,11 +143,16 @@ bool TfmDragSpinBox::eventFilter(QObject *watched, QEvent *event)
             const bool wasDragging = m_dragging;
             m_pressed = false;
             m_dragging = false;
-            if (wasDragging) return true;
+            if (wasDragging) {
+                setProperty("tfmDragging", false);
+                emit editingFinished();
+                return true;
+            }
         }
     } else if (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide) {
         m_pressed = false;
         m_dragging = false;
+        setProperty("tfmDragging", false);
     }
     return QDoubleSpinBox::eventFilter(watched, event);
 }

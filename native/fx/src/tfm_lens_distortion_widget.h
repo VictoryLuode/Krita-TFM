@@ -22,4 +22,5 @@ private:
     QDoubleSpinBox *m_dispersion = nullptr;
     QCheckBox *m_jitter = nullptr;
     QCheckBox *m_fit = nullptr;
+    QCheckBox *m_legacy = nullptr;
 };

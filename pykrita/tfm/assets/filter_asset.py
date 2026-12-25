@@ -5,7 +5,7 @@ import base64
 from krita import Krita, Selection
 
 from ..menus.qtcompat import QColor, QImage
-from . import mask_asset
+from . import mask_asset, pixels
 from .store import AssetError
 
 KIND = "filterlayer"
@@ -20,7 +20,7 @@ def is_filter_layer(node):
         return False
 
 
-def capture(node, pixel_budget=64000000, state=None):
+def capture(node, pixel_budget=64000000, state=None, binary=False, doc=None):
     try:
         filt = node.filter()
     except Exception as error:
@@ -58,7 +58,24 @@ def capture(node, pixel_budget=64000000, state=None):
         pass
     own_state = state
     if own_state is None:
-        own_state = {"pixels": 0, "budget": int(pixel_budget), "skipped": []}
+        own_state = {"pixels": 0, "budget": int(pixel_budget), "skipped": [], "binary": binary}
+    if doc is not None:
+        # Krita exposes the adjustment layer's pixel selection via Node.pixelData.
+        width, height = doc.width(), doc.height()
+        count = width * height
+        if width <= 0 or height <= 0 or own_state["pixels"] + count > own_state["budget"]:
+            raise AssetError("Filter coverage exceeds the asset pixel budget.")
+        data = bytes(node.pixelData(0, 0, width, height))
+        if len(data) != count:
+            raise AssetError("Could not read filter coverage.")
+        if data.count(255) != count:
+            coverage = dict(x=0, y=0, width=width, height=height)
+            if own_state.get("binary"):
+                coverage["_binary"] = data
+            else:
+                coverage["pixels"] = base64.b64encode(data).decode("ascii")
+            payload["coverage"] = coverage
+            own_state["pixels"] += count
     mask_asset.append_masks(node, payload, own_state)
     if state is None and own_state.get("skipped"):
         payload["skipped"] = list(own_state["skipped"])
@@ -77,6 +94,25 @@ def preview_image(node, edge=256):
     return image
 
 
+def selection_for(doc, payload):
+    selection = Selection()
+    coverage = payload.get("coverage")
+    try:
+        if coverage is None:
+            selection.selectAll(doc.rootNode(), 255)
+        else:
+            width, height = int(coverage["width"]), int(coverage["height"])
+            raw = coverage.get("_binary")
+            if raw is None:
+                raw = base64.b64decode(coverage["pixels"], validate=True)
+            if not isinstance(raw, bytes) or min(width, height) < 1 or len(raw) != width * height:
+                raise ValueError("Invalid filter coverage")
+            selection.setPixelData(pixels.qbytearray_from(raw), int(coverage["x"]), int(coverage["y"]), width, height)
+    except Exception as error:
+        raise AssetError("Could not restore the filter coverage.") from error
+    return selection
+
+
 def create_layer(doc, name, payload, parent, above):
     if parent is None:
         raise AssetError("Open a document first.")
@@ -90,11 +126,7 @@ def create_layer(doc, name, payload, parent, above):
     if not isinstance(properties, dict):
         properties = {}
     _apply_properties(filt, properties)
-    selection = Selection()
-    try:
-        selection.selectAll(doc.rootNode(), 255)
-    except Exception as error:
-        raise AssetError("Could not create a selection for the filter layer.") from error
+    selection = selection_for(doc, payload)
     layer = doc.createFilterLayer(name or filter_id, filt, selection)
     if layer is None:
         raise AssetError("Could not create a filter layer.")
@@ -115,28 +147,36 @@ def create_layer(doc, name, payload, parent, above):
             layer.setBlendingMode(str(payload["blendingMode"]))
         except Exception:
             pass
-    if not parent.addChildNode(layer, above):
-        raise AssetError("Could not add the filter layer.")
     mask_asset.restore_masks(doc, layer, payload)
+    mask_asset.insert_layer(parent, layer, above)
     return layer
 
 
 def _apply_properties(filt, properties):
     try:
         config = filt.configuration()
-    except Exception:
-        return
+    except Exception as error:
+        raise AssetError('Could not read the filter configuration.') from error
     if config is None:
-        return
+        raise AssetError('Missing filter configuration.')
+    # Krita initializes new filters with today's defaults. Keep pre-versioned
+    # saved channels and manual grain settings when restoring older assets.
+    properties = dict(properties)
+    if filt.name().startswith('tfm_'):
+        properties.setdefault('tfm_rgb_version', 1)
+    if filt.name() == 'tfm_filmgrain' and 'preset' not in properties:
+        properties['preset'] = 'custom'
+    if filt.name() == 'tfm_halation':
+        properties.setdefault('halation_rgb', False)
     for key, value in properties.items():
         try:
             config.setProperty(str(key), _from_jsonable(value))
-        except Exception:
-            continue
+        except Exception as error:
+            raise AssetError("Could not restore filter parameter " + str(key)) from error
     try:
         filt.setConfiguration(config)
-    except Exception:
-        pass
+    except Exception as error:
+        raise AssetError('Could not restore the filter configuration.') from error
 
 
 def _jsonable(value):
@@ -164,7 +204,7 @@ def _jsonable(value):
 def _from_jsonable(value):
     if isinstance(value, dict) and set(value.keys()) == {"__base64__"}:
         try:
-            return base64.b64decode(value["__base64__"])
-        except Exception:
-            return b""
+            return pixels.qbytearray_from(base64.b64decode(value["__base64__"], validate=True))
+        except Exception as error:
+            raise AssetError("Could not decode a saved filter value.") from error
     return value

@@ -148,3 +148,143 @@ def test_u16_asset_keeps_16bit_channels_and_alpha(assets):
     raw, width, height = pixels.paint_bytes(image, 'U16')
     assert (width, height) == (1024, 1)
     assert list(struct.iter_unpack('<4H', raw)) == [(5678, 1234, x * 64, 32001) for x in range(1024)]
+
+
+def test_u16_asset_png_roundtrip_and_profile(assets, tmp_path):
+    import struct
+    from qtcompat import QRect, QImage
+    _, m = assets
+    raw = b''.join(struct.pack('<4H', 101, 317, i*64, 0 if not i else 32001) for i in range(1024))
+    class Layer:
+        def colorModel(self): return 'RGBA'
+        def colorDepth(self): return 'U16'
+        def colorProfile(self): return 'Test RGB'
+        def name(self): return 'Ramp'
+        def bounds(self): return QRect(0, 0, 1024, 1)
+        def childNodes(self): return []
+        def pixelData(self, *args): return raw
+        projectionPixelData = pixelData
+        def setPixelData(self, data, *args):
+            self.restored = bytes(data)
+            return True
+    src = Layer()
+    doc = types.SimpleNamespace(createNode=lambda *args: Layer())
+    payload = m.group_asset.capture_paint(src, doc)
+    assert payload['color_space']['profile'] == 'Test RGB'
+    assert m.group_asset._create_paint_child(doc, 'Ramp', payload).restored == raw
+    path = str(tmp_path / 'ramp.png')
+    m.write_png(m._projection_image(src, doc, src.bounds()), path)
+    assert m.pixels.paint_bytes(QImage(path), 'U16')[0] == raw
+    with pytest.raises(m.store.AssetError):
+        m.pixels.prepare_layer(src, doc, {'model': 'CMYK', 'depth': 'U16'})
+    src.setColorSpace = lambda *args: False
+    with pytest.raises(m.store.AssetError):
+        m.pixels.prepare_layer(src, doc, dict(model='RGBA', depth='U16', profile='Missing'))
+
+    class FloatLayer(Layer):
+        def colorDepth(self): return 'F32'
+        def pixelData(self, *args): return struct.pack('<4f', -0.125, 1.5, 0.5, 0.75) * 1024
+
+    src = FloatLayer()
+    payload = m.group_asset.capture_paint(src, doc)
+    with pytest.raises(m.store.AssetError):
+        m.group_asset._create_paint_child(doc, 'HDR', payload)
+    doc.createNode = lambda *args: FloatLayer()
+    assert m.group_asset._create_paint_child(doc, 'HDR', payload).restored == src.pixelData()
+    payload['width'] = 1
+    with pytest.raises(m.store.AssetError):
+        m.group_asset._create_paint_child(doc, 'HDR', payload)
+
+
+def test_filter_asset_preserves_binary_lut_and_manual_grain(assets):
+    from unittest.mock import Mock
+    from qtcompat import QByteArray
+    _, m = assets
+    filt = Mock()
+    filt.name.return_value = 'tfm_guided_color_match'
+    blob = QByteArray(b'\x00a\xff\x00')
+    m.filter_asset._apply_properties(filt, {'guided_lut': m.filter_asset._jsonable(blob)})
+    props = dict(call.args for call in filt.configuration().setProperty.call_args_list)
+    assert isinstance(props['guided_lut'], QByteArray) and props['guided_lut'] == blob
+    with pytest.raises(m.store.AssetError):
+        m.filter_asset._apply_properties(filt, {'guided_lut': {'__base64__': '!!!'}})
+    filt.name.return_value = 'tfm_filmgrain'
+    m.filter_asset._apply_properties(filt, {'amount': 0, 'seed': 81})
+    props = dict(call.args for call in filt.configuration().setProperty.call_args_list)
+    assert props['tfm_rgb_version'] == 1 and props['preset'] == 'custom' and props['amount'] == 0
+
+
+def test_group_mask_capture_and_placement(assets):
+    from unittest.mock import Mock
+    _, m = assets
+    group, mask = Mock(), Mock()
+    group.type.return_value = 'grouplayer'
+    group.childNodes.return_value = [mask]
+    mask.type.return_value = 'transparencymask'
+    mask.bounds.return_value = m.QtCore.QRect(7, 9, 2, 1)
+    mask.pixelData.return_value = bytes([0, 127])
+    payload = m.group_asset.capture(group, None)
+    assert 'skipped' not in payload
+    assert payload['masks'][0]['pixels'] == 'AH8='
+    moved = m.group_asset.translated(payload, 3, -4)
+    assert moved['masks'][0]['x'] == 10 and moved['masks'][0]['y'] == 5
+    assert payload['masks'][0]['x'] == 7
+
+
+def test_binary_asset_archive_and_favorites(assets, tmp_path):
+    import threading
+    from qtcompat import QImage
+    root, m = assets
+    archive = importlib.import_module('_asset_panel_test.assets.archive')
+    image = QImage(2, 1, QImage.Format_ARGB32)
+    image.fill(0xffaa55cc)
+    path = str(root / 'example.png')
+    raw = bytes(range(16))
+    coverage = dict(width=2, height=1, x=0, y=0, _binary=b'\x00\xff')
+    layer = dict(kind='grouplayer', children=[
+        dict(kind='paintlayer', x=3, y=5, width=2, height=1, _binary=raw),
+        dict(kind='filterlayer', filter='demo', coverage=coverage)])
+    assert archive.save(path, layer, image, threading.Event())
+    assert '_binary' not in m.store.read_sidecar(path, index_only=True)['children'][0]
+    restored = m.store.read_sidecar(path, strict=True)
+    assert restored['children'][0]['_binary'] == raw
+    with pytest.raises(m.store.AssetError):
+        m.store.read_sidecar(path, strict=True, byte_limit=len(raw))
+    assert restored['children'][1]['coverage']['_binary'] == bytes([0, 255])
+    m.store.annotate(path, tags='clouds', favorite=True)
+    rel = m.store.rename_image(str(root), 'example.png', 'test')
+    path = m.store.image_path(str(root), rel)
+    assert m.store.annotations(path)['tags'] == 'clouds'
+    assert m.store.read_sidecar(path) == restored
+    imported = m.store.import_file(str(root), 'dest', path + '.tfmasset')
+    assert m.store.read_sidecar(str(root / imported)) == restored
+    assert m.store.annotations(str(root / imported)) == {'tags':'clouds','favorite':True}
+    assert QImage(str(root / imported)).pixel(0, 0) == 0xffaa55cc
+    cancelled = threading.Event()
+    cancelled.set()
+    assert not archive.save(str(root / 'cancel.png'), restored, image, cancelled)
+    assert not list(root.glob('cancel*'))
+    m.store.delete_image(str(root), rel)
+    assert not list(root.glob('test*'))
+
+
+def test_asset_filter_deselects_hidden_items(assets):
+    root, m = assets
+    save(root/'first.png')
+    save(root/'second.png')
+    m.store.annotate(str(root/'second.png'), tags='Clouds', favorite=True)
+    panel = m.AssetLibraryDocker()
+    try:
+        panel.grid.item(0).setSelected(True)
+        panel.asset_query.setText('clouds')
+        assert panel.grid.item(0).isHidden() and not panel.grid.item(1).isHidden()
+        assert 'first.png' not in panel._selected_rels()
+        panel.asset_query.clear()
+        panel.only_favorites.setChecked(True)
+        assert panel.grid.item(0).isHidden() and not panel.grid.item(1).isHidden()
+    finally:
+        panel._thumb_service.close()
+        wait_for(lambda:not panel._thumb_service.active)
+        panel.close()
+        panel.deleteLater()
+        QApplication.processEvents()

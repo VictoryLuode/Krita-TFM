@@ -30,6 +30,14 @@ inline std::uint64_t gpuMemoryBudgetBytesFromEnv(std::uint64_t fallbackMb = kDef
     return clampGpuMemoryBudgetMb(fallbackMb) * 1024ull * 1024ull;
 }
 
+inline bool fitsGpuBudget(std::uint64_t budget, std::uint64_t input, std::uint64_t output, std::uint64_t params)
+{
+    input = std::max<std::uint64_t>(4, input);
+    output = std::max<std::uint64_t>(4, output);
+    if (params) params = std::max<std::uint64_t>(4, params);
+    return input <= budget && output <= budget - input && params <= budget - input - output;
+}
+
 inline std::string gpuMemoryBudgetExceededMessage(const char *what, std::uint64_t budgetBytes)
 {
     const std::uint64_t mb = std::max<std::uint64_t>(1, budgetBytes / (1024ull * 1024ull));

@@ -167,3 +167,17 @@ def combine(mask, old, mode):
     if fn(m, o, len(mask), 1, names[mode], out) != 0:
         raise RuntimeError('Advanced Selection selection combination failed.')
     return result
+
+
+def refine(mask, width, height, grow=0, feather=0, contrast=0):
+    if width <= 0 or height <= 0 or len(mask) != width * height:
+        raise ValueError('Invalid selection dimensions.')
+    if not (grow or feather or contrast):
+        return mask
+    fn = _function('tfm_refine_selection', [_U8_PTR, _U8_PTR] + [ctypes.c_int] * 5)
+    data = bytearray(mask)
+    pixels = (_U8 * len(data)).from_buffer(data)
+    scratch, tmp = _output(len(data))
+    if fn(pixels, tmp, width, height, grow, feather, contrast):
+        raise ValueError('Invalid selection refinement.')
+    return data

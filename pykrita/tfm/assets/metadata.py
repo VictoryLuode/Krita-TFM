@@ -10,7 +10,10 @@ def _dimensions(path):
 def asset_tooltip(path, name=None):
     name = name or os.path.basename(path)
     lines = [os.path.splitext(name)[0]]
-    sidecar = store.read_sidecar(path) or {}
+    try:
+        sidecar = store.read_sidecar(path, strict=True, index_only=True) or {}
+    except store.AssetError as error:
+        return str(error)
     kind = sidecar.get("kind")
     if kind == filter_asset.KIND:
         filter_id = sidecar.get("filter") or "?"
@@ -31,8 +34,17 @@ def asset_tooltip(path, name=None):
     masks = sidecar.get("masks") or []
     if masks:
         lines.append("Transparency mask × {}".format(len(masks)))
-    meta = store.read_meta(path)
+    meta = (sidecar.get("x"), sidecar.get("y")) if sidecar.get("placed") else None
     if meta is not None:
         lines.append("Position {}, {}".format(meta[0], meta[1]))
+    try:
+        info = store.annotations(path)
+        if info.get("favorite"):
+            lines[0] = "★ " + lines[0]
+        for field in ("tags", "source"):
+            if info.get(field):
+                lines.append(str(info[field]))
+    except store.AssetError as error:
+        lines.append(str(error))
     return "\n".join(lines)
 

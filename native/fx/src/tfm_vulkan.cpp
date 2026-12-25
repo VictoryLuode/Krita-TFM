@@ -7,8 +7,12 @@
 #include "tfm_vulkan_ipc.h"
 #include "tfm_gpu_budget.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 
 #include <algorithm>
@@ -468,7 +472,7 @@ bool sendDispatch(const std::vector<std::uint32_t> &spirv, const void *inputData
     const std::uint32_t groups[3] = {config.groupsX, config.groupsY, config.groupsZ};
     const std::uint32_t bindings[3] = {config.inputBinding, config.outputBinding, config.parametersBinding};
     const auto spirvBytes = static_cast<std::uint32_t>(spirv.size() * sizeof(std::uint32_t));
-    if (!tfm_vulkan_ipc::writeMagic(write) || !tfm_vulkan_ipc::writeU32(write, tfm_vulkan_ipc::kDispatch)
+    if (!tfm_vulkan_ipc::writeMagic(write) || !tfm_vulkan_ipc::writeU32(write, config.bloomDiffusion ? tfm_vulkan_ipc::kBloomDiffusion : tfm_vulkan_ipc::kDispatch)
         || !tfm_vulkan_ipc::writeU32(write, spirvBytes)
         || !tfm_vulkan_ipc::writeU32(write, static_cast<std::uint32_t>(inputSize))
         || !tfm_vulkan_ipc::writeU32(write, static_cast<std::uint32_t>(parametersSize))
@@ -612,9 +616,9 @@ TfmVulkan::Result TfmVulkan::dispatchResult(const std::vector<std::uint32_t> &sp
 {
     auto fail = [](const std::string &message) { return Result{Status::ProtocolError, message}; };
     const std::size_t budget = std::size_t(tfm::gpuMemoryBudgetBytes());
-    if (inputSize > budget || outputSize > budget || parametersSize > budget)
+    if (!tfm::fitsGpuBudget(budget, inputSize, outputSize, parametersSize))
         return fail(tfm::gpuMemoryBudgetExceededMessage("Vulkan buffer", budget));
-    if (spirv.size() > budget / sizeof(std::uint32_t) || spirv.empty() || spirv.front() != 0x07230203u || (spirv.size() * sizeof(std::uint32_t)) % 4 != 0)
+    if (!config.bloomDiffusion && (spirv.size() > budget / sizeof(std::uint32_t) || spirv.empty() || spirv.front() != 0x07230203u))
         return fail("Invalid SPIR-V module (expected 32-bit words with SPIR-V magic)");
     if (!inputData && inputSize) return fail("inputData is null while inputSize is non-zero");
     if (!parametersData && parametersSize) return fail("parametersData is null while parametersSize is non-zero");

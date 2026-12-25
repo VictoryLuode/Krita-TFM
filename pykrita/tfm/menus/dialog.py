@@ -41,6 +41,50 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
         self._update_tag_widget()
         self._reload_available()
         self._saved_menu_state = self._menu_state()
+        self._reset_history()
+
+    def _reset_history(self):
+        self._history = []
+        self._future = []
+        self._record_edit()
+
+    def _record_edit(self):
+        if not hasattr(self, "_history") or getattr(self, "_in_history", False):
+            return
+        state = self._menu_state()
+        if not self._history or state != self._history[-1][0]:
+            pending = {key: [dict(rec) for rec in records]
+                       for key, records in self._pending_overrides.items()}
+            self._history.append((state, self.current, pending))
+            del self._history[:-40]
+            self._future.clear()
+        self.undo_edit.setEnabled(len(self._history) > 1)
+        self.redo_edit.setEnabled(bool(self._future))
+
+    def _step_history(self, redo):
+        self._record_edit()
+        if redo and self._future:
+            self._history.append(self._future.pop())
+        elif not redo and len(self._history) > 1:
+            self._future.append(self._history.pop())
+        else:
+            return
+        state, current, pending = self._history[-1]
+        self._in_history = True
+        try:
+            self.popup_shortcut, self.lists = copy.deepcopy(state)
+            self._pending_overrides = {k: list(v) for k,v in pending.items()}
+            self.current = max(0, min(current, len(self.lists) - 1))
+            self.path = [self.lists[self.current]] if self.lists else []
+            self._reload_sidebar()
+            self._render_current()
+            self._update_form_combo()
+            self._update_show_icons_check()
+            self._update_left_shortcut()
+            self._reload_available()
+        finally:
+            self._in_history = False
+        self._record_edit()
 
 
 
@@ -108,6 +152,19 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
         self.sidebar.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.sidebar.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.sidebar.model().rowsMoved.connect(self._sync_lists_order)
+        self.menu_query = QLineEdit()
+        self.menu_query.setPlaceholderText(tr("Find menu or command", "查找菜单或命令"))
+        self.menu_query.setClearButtonEnabled(True)
+        self.menu_query.textChanged.connect(self._filter_sidebar)
+        left.addWidget(self.menu_query)
+        edits = QHBoxLayout()
+        self.undo_edit = QPushButton(tr("Undo edit", "撤销编辑"))
+        self.redo_edit = QPushButton(tr("Redo edit", "重做编辑"))
+        self.undo_edit.clicked.connect(lambda: self._step_history(False))
+        self.redo_edit.clicked.connect(lambda: self._step_history(True))
+        edits.addWidget(self.undo_edit)
+        edits.addWidget(self.redo_edit)
+        left.addLayout(edits)
         left.addWidget(self.sidebar)
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_context_menu)
@@ -181,6 +238,9 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
                "把此菜单占用的 Krita 快捷键还回去"),
             "SP_BrowserReload", self._restore_overrides)
         settings_bar.addWidget(self.undo_sc_btn)
+        recovery = QPushButton(tr("Recovery", "快捷键恢复"))
+        recovery.clicked.connect(self._recovery_center)
+        settings_bar.addWidget(recovery)
         settings_bar.addStretch()
         cm.addLayout(settings_bar)
         self.shortcut_conflict_label = QLabel("")
@@ -307,6 +367,22 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
             menu.addAction("Delete", self._delete_list)
         exec_(menu, self.sidebar.viewport().mapToGlobal(pos))
 
+    def _copy_menu_items(self):
+        items = self._cur_items()
+        rows = sorted(index.row() for index in self.items_list.selectedIndexes())
+        self._copied_items = copy.deepcopy([items[i] for i in rows if 0 <= i < len(items)])
+
+    def _paste_menu_items(self):
+        if not self.path or not getattr(self, "_copied_items", None):
+            return
+        items = self._cur_items()
+        current = self.items_list.currentRow()
+        index = current + 1 if current >= 0 else len(items)
+        items[index:index] = copy.deepcopy(self._copied_items)
+        self._render_items()
+        self.items_list.setCurrentRow(index)
+        self._reload_available()
+
     def _items_context_menu(self, pos):
         entry = self.items_list.itemAt(pos)
         if entry is not None:
@@ -317,7 +393,10 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
             menu.addAction("Add Header", self._add_header)
             menu.addAction("Add Separator", self._add_separator)
             menu.addAction("Add Toggle", self._add_toggle)
+        if self.path and getattr(self, "_copied_items", None):
+            menu.addAction(tr("Paste items", "粘贴菜单项"), self._paste_menu_items)
         if entry is not None:
+            menu.addAction(tr("Copy items", "复制菜单项"), self._copy_menu_items)
             menu.addSeparator()
             if entry.data(ROLE_TYPE) == TYPE_MENU:
                 menu.addAction("Open", self._enter_submenu)
@@ -331,6 +410,7 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
 
     # ---------- Sidebar / list management ----------
     def _reload_sidebar(self):
+        self._record_edit()
         self.sidebar.blockSignals(True)
         self.sidebar.clear()
         for lst in self.lists:
@@ -344,6 +424,14 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
         if 0 <= self.current < self.sidebar.count():
             self.sidebar.setCurrentRow(self.current)
         self.sidebar.blockSignals(False)
+        self._filter_sidebar()
+
+    def _filter_sidebar(self, *_):
+        query = self.menu_query.text().strip().casefold()
+        for index, menu in enumerate(self.lists):
+            item = self.sidebar.item(index)
+            if item is not None:
+                item.setHidden(bool(query) and query not in json.dumps(menu, ensure_ascii=False).casefold())
 
     def _style_sidebar_item(self, item, active):
         font = QFont()
@@ -363,9 +451,7 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
             return  # not a check-state change (e.g. reorder also fires itemChanged)
         lst["active"] = active
         self._style_sidebar_item(item, active)
-        save_config(self.popup_shortcut, self.lists)
-        self._saved_menu_state = self._menu_state()
-        notify_refresh()
+        self._record_edit()
 
     def _on_switch_list(self, row):
         if 0 <= row < len(self.lists):
@@ -588,6 +674,7 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
         self._render_items()
 
     def _render_items(self):
+        self._record_edit()
         items = self._cur_items()
         self.items_list.clear()
         for idx, it in enumerate(items):
@@ -622,6 +709,9 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
                     typ, text = TYPE_TOGGLE, it.get("label", it["toggle"]) or it["toggle"]
                 elif it.get("name") is not None:
                     typ, text = TYPE_MENU, it["name"]
+            action_id = it if isinstance(it, str) else (it.get('id') or it.get('toggle')) if isinstance(it, dict) else None
+            if action_id and self._catalog and action_id not in self._catalog:
+                text = tr('[Unavailable] ', '[动作不可用] ') + text
             entry = QListWidgetItem(text)
             icon = self._item_icon(it)
             if icon is not None and typ != TYPE_TOGGLE:
@@ -862,7 +952,13 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            self.popup_shortcut, self.lists = parse_config_dict(data)
+            if not isinstance(data, dict) or not isinstance(data.get("lists"), list):
+                raise ValueError(tr("Missing menu list.", "缺少菜单列表。"))
+            popup, lists = parse_config_dict(data)
+            if len(lists) != len(data["lists"]) or len({m["name"] for m in lists}) != len(lists):
+                raise ValueError(tr("Invalid or duplicate menu names.", "菜单名称无效或重复。"))
+            self._pending_overrides.clear()
+            self.popup_shortcut, self.lists = popup, lists
         except Exception as e:
             QMessageBox.warning(self, "Import failed", str(e))
             return
@@ -876,9 +972,16 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
 
     # ---------- Save ----------
     def save_menus(self):
+        assigned = {menu.get("name"): menu.get("shortcut") for menu in self.lists}
+        if any(not assigned.get(name) or assigned[name] != record.get("key")
+               for name, pending in self._pending_overrides.items() for record in pending):
+            QMessageBox.warning(self, "TFM", tr(
+                "A pending shortcut no longer matches its menu. Reassign it before saving.",
+                "待接管的快捷键与菜单不匹配，请重新分配后再保存。"))
+            return
         conflict = self._check_conflicts()
         if conflict:
-            QMessageBox.warning(self, "Shortcut conflict", conflict)
+            QMessageBox.warning(self, tr("Shortcut conflict", "快捷键冲突"), conflict)
             return
         if self._pending_overrides:
             from . import config as menu_config
@@ -915,6 +1018,7 @@ class ListMenuDialog(ShortcutEditingMixin, ScriptEditingMixin, MenuEditingMixin,
             QMessageBox.warning(self, "TFM", "Could not save menu settings. Applied shortcut overrides can be restored using Restore.")
             return
         self._saved_menu_state = self._menu_state()
+        self._reset_history()
         self._update_undo_button()
         self._refresh_conflict_banner()
         notify_refresh()

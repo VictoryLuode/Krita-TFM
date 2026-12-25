@@ -51,9 +51,7 @@ class MenuEditingMixin:
         if lst is None:
             return
         lst["menu_mode"] = self.form_combo.currentData()
-        self._services.save_config(self.popup_shortcut, self.lists)
-        self._saved_menu_state = self._menu_state()
-        self._services.notify_refresh()
+        self._record_edit()
         self._warn_pie_limits(lst)
 
     def _on_show_icons_changed(self):
@@ -61,9 +59,7 @@ class MenuEditingMixin:
         if lst is None:
             return
         lst["show_icons"] = self.show_icons_check.isChecked()
-        self._services.save_config(self.popup_shortcut, self.lists)
-        self._saved_menu_state = self._menu_state()
-        self._services.notify_refresh()
+        self._record_edit()
 
     def _sync_lists_order(self, *_):
         by_name = {lst["name"]: lst for lst in self.lists}

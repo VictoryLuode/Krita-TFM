@@ -149,7 +149,78 @@ def main():
         assert any(action.text() == 'Quick Tool' for action in popup.actions())
         popup.deleteLater()
     extension._windows.clear()
+    from PyQt5.QtWidgets import QMenu
+    asset_action = QAction('Save Asset')
+    asset_action.setObjectName('tfm_save_asset')
+    document = mock.Mock()
+    with mock.patch.object(instance, 'activeDocument', return_value=document, create=True), \
+         mock.patch.object(instance, 'action', return_value=asset_action, create=True):
+        for kind in ('filterlayer', 'paintlayer'):
+            document.activeNode.return_value.type.return_value = kind
+            menu = QMenu()
+            key_filter.eventFilter(menu, QEvent(QEvent.Show))
+            assert not menu.actions()
+            for command in ('copy_layer_clipboard', 'duplicatelayer', 'merge_layer'):
+                menu.addAction(command).setObjectName(command)
+            for _ in range(2):
+                key_filter.eventFilter(menu, QEvent(QEvent.Show))
+            assert menu.actions().count(asset_action) == int(kind == 'filterlayer')
     window = make_manager()
+    page = window.menu_page
+    baseline = page._menu_state()
+    page.lists.append(dict(name='History demo', shortcut='', items=[]))
+    page._reload_sidebar()
+    page._step_history(False)
+    assert page._menu_state() == baseline
+    page._step_history(True)
+    assert page.lists[-1]['name'] == 'History demo'
+    page.menu_query.setText('History demo')
+    assert not page.sidebar.item(len(page.lists)-1).isHidden()
+    page.menu_query.clear()
+    page._step_history(False)
+    assert page._menu_state() == baseline
+    page._reset_history()
+    from PyQt5.QtGui import QKeySequence
+    from PyQt5.QtWidgets import QAction
+    action = QAction("two bindings")
+    action.setObjectName("test_secondary")
+    action.setShortcuts([QKeySequence("Ctrl+E"), QKeySequence("F9")])
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "config.json"
+        shortcut_path = Path(tmp) / "kritashortcutsrc"
+        config_path.write_text("{}", encoding="utf-8")
+        shortcut_path.write_text("[Shortcuts]\ntest_secondary=Ctrl+E; F9\n", encoding="utf-8")
+        with mock.patch.object(menu_config, "CONFIG_FILE", str(config_path)), mock.patch.object(
+                page, "_shortcut_file", return_value=str(shortcut_path)):
+            page._pending_overrides = {"menu": [dict(id="test_secondary", key="Ctrl+E",
+                prev_runtime=["Ctrl+E","F9"], action=action)]}
+            assert page._apply_pending_overrides()
+            assert page._action_shortcuts(action) == ["F9"]
+            assert "test_secondary=F9" in shortcut_path.read_text()
+            # Another list takes the alternate binding. Restoring the first list
+            # must leave the second key alone, both on disk and on the action.
+            page._pending_overrides = {"second": [dict(id="test_secondary", key="F9",
+                prev_runtime=["F9"], action=action)]}
+            assert page._apply_pending_overrides()
+            assert page._action_shortcuts(action) == []
+            with mock.patch.object(instance, 'actions', return_value=[action]), \
+                 mock.patch('tfm.menus.dialog.QMessageBox.question', return_value=__import__(
+                     'PyQt5.QtWidgets', fromlist=['QMessageBox']).QMessageBox.Yes), \
+                 mock.patch('tfm.menus.dialog.notify_refresh'):
+                page._restore_overrides(owner="menu")
+                assert page._action_shortcuts(action) == ["Ctrl+E"]
+                assert "test_secondary=Ctrl+E" in shortcut_path.read_text()
+                assert "F9" not in shortcut_path.read_text()
+                action.setShortcuts([QKeySequence("Ctrl+E"), QKeySequence("F10")])
+                shortcut_path.write_text("[Shortcuts]\ntest_secondary=Ctrl+E; F10\n", encoding="utf-8")
+                page._restore_overrides(owner="second")
+                assert set(page._action_shortcuts(action)) == {"F9", "F10", "Ctrl+E"}
+                assert "test_secondary=Ctrl+E; F10; F9" in shortcut_path.read_text()
+                assert not menu_config.load_overrides()
+    window.filter_page._set_backend("tfm_bloom", "auto")
+    assert window.filter_page._pending["filter_backends"]["tfm_bloom"] == "auto"
+    window.filter_page._set_backend("tfm_bloom", "inherit")
+    assert "tfm_bloom" not in window.filter_page._pending["filter_backends"]
     tabs = window.findChild(__import__('PyQt5.QtWidgets', fromlist=['QTabWidget']).QTabWidget)
     assert [tabs.tabText(i) for i in range(tabs.count())] == [__import__('i18n').tr(en, zh) for en, zh in [('Menus', '菜单'), ('Filters', '滤镜'), ('Tools', '工具'), ('Settings', '设置')]]
     # Permanent tab hosts stay put; Configure pages mount inside them.

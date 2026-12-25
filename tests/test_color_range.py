@@ -78,6 +78,8 @@ def main():
     sys.modules['krita'] = host
 
     import tfm
+    from tfm import color_range_native as kernel
+    kernel._LIBRARY_PATH = ROOT / 'build/native-5.3/bin/tfm_color_range.dll'
     from tfm.color_range import ColorRangeDialog
     from PyQt5.QtGui import QImage, QColor
     from PyQt5.QtCore import Qt
@@ -91,6 +93,22 @@ def main():
     dialog = ColorRangeDialog(doc)
     assert dialog.mask() == bytes((0, 0, 255, 255, 0))
     assert [dialog.preview_image().pixelColor(x, 0).red() for x in range(5)] == list(dialog.mask())
+    dialog.grow.setValue(1)
+    assert dialog.mask() == bytes((0, 255, 255, 255, 255))
+    dialog.grow.setValue(-1)
+    assert dialog.mask() == bytes(5)
+    dialog.grow.setValue(0)
+    dialog.feather.setValue(1)
+    assert dialog.mask() == bytes((0, 85, 170, 170, 128))
+    dialog.feather.setValue(0)
+    attached = []
+    layer = types.SimpleNamespace(type=lambda: 'paintlayer', locked=lambda: False,
+                                  addChildNode=lambda node, above: attached.append(node) or True)
+    doc.activeNode = lambda: layer
+    doc.rootNode = lambda: object()
+    doc.createTransparencyMask = lambda name: types.SimpleNamespace(setSelection=lambda s: attached.append(s.data))
+    dialog.apply_mode('replace', as_mask=True)
+    assert len(attached) == 2 and attached[0] == dialog.mask() and doc.result is None
     from PyQt5.QtCore import QTimer, QEventLoop
     def wait_refresh():
         loop = QEventLoop()
@@ -231,6 +249,12 @@ def main():
     assert color_dialog.mask() == bytes((255, 0, 0))
     color_dialog.invert.setChecked(True)
     assert color_dialog.mask() == bytes((0, 255, 255))
+    color_dialog.invert.setChecked(False)
+    color_dialog._sample_canvas(0, 0, Qt.NoModifier)
+    color_dialog._sample_canvas(1, 0, Qt.ShiftModifier)
+    assert color_dialog.mask() == bytes((255, 255, 0))
+    color_dialog._sample_canvas(0, 0, Qt.AltModifier)
+    assert color_dialog.mask() == bytes((0, 255, 0))
     # Independent threshold / tolerance / softness controls affect each mask family.
     controls = ColorRangeDialog(FakeDocument(tones))
     assert controls.windowTitle() == __import__('i18n').tr('Advanced Selection', '高级选区')

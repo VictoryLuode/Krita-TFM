@@ -171,16 +171,52 @@ def new_image_path(root, folder_rel, stem, suffix=".png"):
     return os.path.join(directory, name)
 
 
-def import_file(root, folder_rel, source):
+def import_file(root, folder_rel, source, *, flat=False):
     if not os.path.isfile(source):
         raise AssetError(tr("That file cannot be read.", "无法读取该文件。"))
     suffix = os.path.splitext(source)[1].lower()
+    source = str(source)
+    package = source if suffix == ".tfmasset" else source + ".tfmasset"
+    if not flat and (suffix == ".tfmasset" or os.path.isfile(package)):
+        from . import archive
+        try:
+            image_path = package[:-len(".tfmasset")]
+            if os.path.exists(image_path + ".json"):
+                raise AssetError(tr("Conflicting asset metadata.", "资产存在两份冲突的描述文件。"))
+            tags = annotations(image_path)
+            _, png = archive.read(package, preview=True)
+            name = os.path.splitext(os.path.basename(package))[0]
+            if name.lower().endswith(".png"):
+                name = name[:-4]
+            destination = new_image_path(root, folder_rel, name)
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(destination)) as tmp:
+                preview = os.path.join(tmp, "image.png")
+                with open(preview, "wb") as stream:
+                    stream.write(png)
+                archive.publish(destination, preview, package, tags=tags)
+            return relative_path(root, destination)
+        except OSError as error:
+            raise AssetError("Could not import the asset.") from error
     if suffix not in IMAGE_SUFFIXES:
         raise AssetError(tr("That file is not a supported image.", "该文件不是支持的图片格式。"))
     stem = safe_name(os.path.splitext(os.path.basename(source))[0])
     destination = new_image_path(root, folder_rel, stem, suffix)
     try:
-        shutil.copyfile(source, destination)
+        metadata = None if flat else read_sidecar(str(source), strict=True)
+        tags = {} if flat else annotations(str(source))
+        with open(source, "rb") as src, open(destination, "xb") as dst:
+            try:
+                shutil.copyfileobj(src, dst)
+                if metadata is not None:
+                    write_sidecar(destination, metadata)
+                if tags:
+                    annotate(destination, **tags)
+            except Exception:
+                dst.close()
+                if metadata is not None and os.path.isfile(destination + ".json"):
+                    os.remove(destination + ".json")
+                os.remove(destination)
+                raise
     except OSError as error:
         raise AssetError(tr("Could not copy that image.", "无法复制该图片。")) from error
     return relative_path(root, destination)
@@ -218,11 +254,12 @@ def rename_image(root, rel, stem):
 
 def delete_image(root, rel):
     path = image_path(root, rel)
-    sidecar = path + ".json"
+    sidecar = path + _metadata_extension(path)
     try:
         os.remove(path)
-        if os.path.isfile(sidecar):
-            os.remove(sidecar)
+        for extra in (sidecar, path + ".tfm-tags.json"):
+            if os.path.isfile(extra):
+                os.remove(extra)
     except OSError as error:
         raise AssetError(tr("Could not delete that image.", "无法删除该图片。")) from error
 
@@ -236,16 +273,61 @@ def image_path(root, rel):
     return path
 
 
-def read_sidecar(path):
+def _metadata_extension(path):
+    if os.path.isfile(path + ".tfmasset"):
+        if os.path.exists(path + ".json"):
+            raise AssetError("Conflicting asset metadata.")
+        return ".tfmasset"
+    return ".json"
+
+
+def read_sidecar(path, strict=False, index_only=False, byte_limit=1024 * 1024 * 1024):
+    if _metadata_extension(path) == ".tfmasset":
+        from . import archive
+        return archive.read(path + ".tfmasset", index_only=index_only, byte_limit=byte_limit)
     try:
         with open(path + ".json", encoding="utf-8") as handle:
+            if os.fstat(handle.fileno()).st_size > byte_limit:
+                raise AssetError(tr("Asset metadata exceeds the memory limit.", "资产数据超过内存限制。"))
             data = json.load(handle)
-    except (OSError, ValueError):
+        if not isinstance(data, dict) or data.get("kind") not in (None, "paintlayer", "filterlayer", "grouplayer"):
+            raise ValueError("Unsupported asset")
+        _check_layer_metadata(data)
+        return data
+    except FileNotFoundError:
         return None
-    return data if isinstance(data, dict) else None
+    except (OSError, ValueError, RecursionError) as error:
+        if strict:
+            raise AssetError(tr("Cannot read asset metadata. Original retained.", "资产描述损坏或不支持，已保留原文件。")) from error
+        return None
+
+
+def _check_layer_metadata(data, depth=0):
+    if not isinstance(data, dict) or depth > 34:
+        raise ValueError("Invalid layer tree")
+    kind = data.get("kind")
+    if kind == "filterlayer" and (not data.get("filter") or not isinstance(data.get("properties", {}), dict)):
+        raise ValueError("Missing filter information")
+    if kind == "grouplayer":
+        if not isinstance(data.get("children"), list):
+            raise ValueError("Missing group children")
+        for child in data["children"]:
+            if not isinstance(child, dict) or child.get("kind") not in ("paintlayer", "filterlayer", "grouplayer"):
+                raise ValueError("Invalid child layer")
+            _check_layer_metadata(child, depth + 1)
+    if not isinstance(data.get("masks", []), list):
+        raise ValueError("Invalid masks")
+    for mask in data.get("masks", []):
+        if not isinstance(mask, dict) or mask.get("kind") != "transparencymask":
+            raise ValueError("Invalid mask")
+    if "skipped" in data and (not isinstance(data["skipped"], list) or
+                              any(not isinstance(item, str) for item in data["skipped"])):
+        raise ValueError("Invalid skipped node names")
 
 
 def write_sidecar(path, data):
+    if _metadata_extension(path) != ".json":
+        raise AssetError("Cannot overwrite a packed asset.")
     if not isinstance(data, dict):
         raise AssetError("Could not save asset metadata.")
     directory = os.path.dirname(path)
@@ -262,7 +344,7 @@ def write_sidecar(path, data):
 
 
 def update_sidecar(path, updates):
-    data = read_sidecar(path) or {}
+    data = read_sidecar(path, strict=True) or {}
     data.update(updates)
     write_sidecar(path, data)
     return data
@@ -336,11 +418,24 @@ def _unique_stem(directory, stem, suffix, ignore=None):
         path = os.path.join(directory, candidate + suffix)
         if ignore_key is not None and os.path.normcase(os.path.abspath(path)) == ignore_key:
             return candidate
-        if not os.path.exists(path):
+        if not any(os.path.lexists(path + ext) for ext in ("", ".json", ".tfmasset", ".tfm-tags.json")):
             return candidate
         candidate = "{} {}".format(stem, number)
         number += 1
     raise AssetError("Too many files with that name.")
+
+
+def _rename_entry(source, destination):
+    # A Qt thumbnail reader can briefly hold a Windows handle on a child.
+    # Bound the delay even if another program is keeping the file open.
+    import time
+    for delay in (0.004, 0.008, 0.016, 0.032, None):
+        try:
+            return os.rename(source, destination)
+        except PermissionError as error:
+            if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def _rename_path(source, destination):
@@ -348,10 +443,14 @@ def _rename_path(source, destination):
         return
     if os.path.normcase(os.path.abspath(source)) == os.path.normcase(os.path.abspath(destination)):
         temporary = source + ".__rename__"
-        os.rename(source, temporary)
-        os.rename(temporary, destination)
+        _rename_entry(source, temporary)
+        try:
+            _rename_entry(temporary, destination)
+        except OSError:
+            _rename_entry(temporary, source)
+            raise
         return
-    os.rename(source, destination)
+    _rename_entry(source, destination)
 
 
 _ORDER_FILE = ".tfm-order.json"
@@ -702,7 +801,33 @@ def _forget_order(root, rel):
 
 
 def _rename_with_sidecar(source, destination):
-    sidecar = source + ".json"
-    _rename_path(source, destination)
-    if os.path.isfile(sidecar):
-        _rename_path(sidecar, destination + ".json")
+    extensions = ("", _metadata_extension(source), ".tfm-tags.json")
+    moved = []
+    try:
+        for ext in extensions:
+            if not ext or os.path.isfile(source + ext):
+                _rename_path(source + ext, destination + ext)
+                moved.append(ext)
+    except OSError:
+        for ext in reversed(moved):
+            _rename_path(destination + ext, source + ext)
+        raise
+
+
+def annotations(path):
+    try:
+        with open(path + ".tfm-tags.json", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict):
+            raise ValueError()
+        return data
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as error:
+        raise AssetError(tr("Invalid asset tags.", "资产标签文件损坏。")) from error
+
+
+def annotate(path, **updates):
+    data = annotations(path)
+    data.update(updates)
+    write_sidecar(path + ".tfm-tags", data)

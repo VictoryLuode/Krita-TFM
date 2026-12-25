@@ -29,6 +29,6 @@ def test_persisted_filter_contract():
         for setting in entry['settings']:
             contract = {k: setting[k] for k in fields if k in setting}
             if 'options' in setting:
-                contract['options'] = [option[0] for option in setting['options']]
+                contract['options'] = [option[0] if isinstance(option, list) else option for option in setting['options']]
             actual[setting['key']] = contract
         assert actual == expected[entry['id']], entry['id']

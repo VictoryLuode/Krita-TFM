@@ -7,7 +7,7 @@
 
 class QCheckBox;
 class QComboBox;
-class QDoubleSpinBox;
+class TfmDragSpinBox;
 class QWidget;
 
 /// Krita's native parameter panel for the Color Range Mask filter.
@@ -23,7 +23,7 @@ public:
 private:
     QString m_id;
     QComboBox *m_channel = nullptr;
-    QHash<QString, QDoubleSpinBox *> m_boxes;
+    QHash<QString, TfmDragSpinBox *> m_boxes;
     QCheckBox *m_invert = nullptr;
     QCheckBox *m_preserve = nullptr;
 };

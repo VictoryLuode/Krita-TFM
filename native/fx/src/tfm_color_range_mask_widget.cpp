@@ -38,6 +38,8 @@ ColorRangeMaskConfigurationWidget::ColorRangeMaskConfigurationWidget(const QStri
         box->setSingleStep(0.01);
         box->setDecimals(2);
         box->setValue(value);
+        box->setKeyboardTracking(false);
+        box->addResetAction(value, label);
         m_boxes.insert(key, box);
         layout->addRow(label, box);
         connect(box, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -83,6 +85,7 @@ void ColorRangeMaskConfigurationWidget::setConfiguration(const KisPropertiesConf
         const double fallback = it.key() == QLatin1String("range_max") ? 1.0 :
                                 it.key() == QLatin1String("softness") ? 0.05 : 0.0;
         it.value()->setValue(c->getDouble(it.key(), fallback));
+        it.value()->refreshValueBar();
     }
     m_invert->setChecked(c->getBool("invert", false));
     m_preserve->setChecked(true);

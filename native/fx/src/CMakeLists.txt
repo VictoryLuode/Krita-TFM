@@ -54,6 +54,14 @@ set(KRITA_TFM_SOURCES
     tfm_halation.h
     tfm_halation_gpu.h
     tfm_flare.h
+    tfm_center_pad.h
+    tfm_flare_configuration.h
+    tfm_flare_documents.h
+    tfm_flare_halo.h
+    tfm_flare_optics.h
+    tfm_flare_source_picker.h
+    tfm_grain_presets.h
+    tfm_bloom_dispatch.h
     tfm_flare_gpu.h
     tfm_filter_widget.h
     tfm_color_range_mask.h

@@ -14,7 +14,7 @@
 
 // A bounded UI-only input thumbnail. Never stored in a filter preset or read by
 // the pixel processing callbacks. Coordinates use the filter's reference frame.
-class TfmBlurPointPreview final : public QWidget
+class TfmBlurPointPreview : public QWidget
 {
 public:
     explicit TfmBlurPointPreview(QWidget *parent=nullptr) : QWidget(parent)
@@ -24,7 +24,7 @@ public:
         setFixedHeight(160);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         setCursor(Qt::CrossCursor);
-        setToolTip(i18n("Click the image to position the blur center."));
+        setToolTip(i18n("Click or drag to move the blur center. Double-click to recenter."));
     }
     void setSource(KisPaintDeviceSP device,const QRect &frame)
     {
@@ -58,6 +58,10 @@ protected:
         p.setPen(palette().color(QPalette::Mid)); p.drawRect(rect().adjusted(0,0,-1,-1));
         if(m_image.isNull()) { p.drawText(rect(),Qt::AlignCenter,i18n("Empty")); return; }
         const QRect area=imageRect(); p.drawImage(area,m_image); p.setClipRect(area);
+        drawMarkers(p, area);
+    }
+    virtual void drawMarkers(QPainter &p, const QRect &area) const
+    {
         if(m_sourceFrame.isEmpty() || m_referenceFrame.isEmpty())return;
         const double gx=m_referenceFrame.x()+m_center.x()*m_referenceFrame.width();
         const double gy=m_referenceFrame.y()+m_center.y()*m_referenceFrame.height();
@@ -72,21 +76,47 @@ protected:
     }
     void mousePressEvent(QMouseEvent *event) override
     {
-        const QRect area=imageRect();
-        if(event->button()!=Qt::LeftButton || !area.contains(event->pos()) || m_referenceFrame.isEmpty())return;
-        const double gx=m_sourceFrame.x()+double(event->pos().x()-area.x())/area.width()*m_sourceFrame.width();
-        const double gy=m_sourceFrame.y()+double(event->pos().y()-area.y())/area.height()*m_sourceFrame.height();
-        const QPointF point((gx-m_referenceFrame.x())/m_referenceFrame.width(),
-                            (gy-m_referenceFrame.y())/m_referenceFrame.height());
-        if(m_x && m_y) {
-            { const QSignalBlocker block(parentWidget()); m_x->setValue(point.x()); m_y->setValue(point.y()); }
-            setCenter(QPointF(m_x->value(),m_y->value()));
-            if(m_changed)m_changed();
+        m_dragging = event->button() == Qt::LeftButton && imageRect().contains(event->pos());
+        if (m_dragging) positionAt(event->pos());
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_dragging && (event->buttons() & Qt::LeftButton)) positionAt(event->pos());
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) m_dragging = false;
+    }
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && imageRect().contains(event->pos())) {
+            m_dragging = false;
+            applyCenter({0.5, 0.5});
         }
-        if(picked)picked(point);
-        event->accept();
     }
 private:
+    void positionAt(QPoint pos)
+    {
+        const QRect area = imageRect();
+        if (area.isEmpty() || m_referenceFrame.isEmpty()) return;
+        const double x = std::clamp(double(pos.x() - area.x()) / area.width(), 0.0, 1.0);
+        const double y = std::clamp(double(pos.y() - area.y()) / area.height(), 0.0, 1.0);
+        const double gx = m_sourceFrame.x() + x * m_sourceFrame.width();
+        const double gy = m_sourceFrame.y() + y * m_sourceFrame.height();
+        applyCenter({(gx - m_referenceFrame.x()) / m_referenceFrame.width(),
+                     (gy - m_referenceFrame.y()) / m_referenceFrame.height()});
+    }
+    void applyCenter(QPointF point)
+    {
+        if(m_x && m_y) {
+            const QPointF previous(m_x->value(), m_y->value());
+            { const QSignalBlocker block(parentWidget()); m_x->setValue(point.x()); m_y->setValue(point.y()); }
+            setCenter(QPointF(m_x->value(),m_y->value()));
+            if(m_changed && previous != m_center)m_changed();
+        }
+        if(picked)picked(point);
+    }
+    bool m_dragging = false;
     QImage m_image;
     QRect m_sourceFrame,m_referenceFrame;
     QPointF m_center{.5,.5};

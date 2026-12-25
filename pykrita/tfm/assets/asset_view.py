@@ -214,7 +214,27 @@ class AssetViewMixin:
         if not explicit_selection:
             self.grid.doItemsLayout()
             self.grid.verticalScrollBar().setValue(scroll)
+        self._filter_assets()
         self._sync_grid_empty_state()
+        self._thumb_timer.start()
+
+    def _filter_assets(self, *_):
+        query = self.asset_query.text().strip().casefold()
+        favorites = self.only_favorites.isChecked()
+        for rel, item in self._thumb_items.items():
+            info = item.data(Qt.ItemDataRole.UserRole + 21)
+            if info is None and (favorites or (query and query not in item.text().casefold())):
+                try:
+                    info = store.annotations(item.data(Qt.ItemDataRole.UserRole + 20))
+                except store.AssetError:
+                    info = {}
+                item.setData(Qt.ItemDataRole.UserRole + 21, info)
+            info = info or {}
+            hidden = (favorites and not info.get("favorite")) or (
+                query not in (item.text() + " " + str(info.get("tags", ""))).casefold())
+            if hidden:
+                item.setSelected(False)
+            item.setHidden(bool(hidden))
         self._thumb_timer.start()
 
     def _sync_grid_empty_state(self):
@@ -236,6 +256,8 @@ class AssetViewMixin:
         visible, adjacent = [], []
         edge = max(16,self.grid.iconSize().width())
         for rel,item in self._thumb_items.items():
+            if item.isHidden():
+                continue
             rect = self.grid.visualItemRect(item)
             path = item.data(Qt.ItemDataRole.UserRole + 20)
             entry = (rel,path,edge)

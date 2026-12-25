@@ -106,7 +106,7 @@ void KisFilterColorTemperature::processImpl(KisPaintDeviceSP d, const QRect &r,
         return;
     }
 
-    const QImage source = tfm::readImage(d, r);
+    const QImage source = tfm::readImage(d, r, tfm::legacyChannels(c));
     if (source.isNull()) return;
     if (tfm::gpuRequested(id().id(),qint64(r.width())*r.height())) {
         tfm_pointwise_gpu::Parameters gpu;
@@ -119,7 +119,7 @@ void KisFilterColorTemperature::processImpl(KisPaintDeviceSP d, const QRect &r,
         QImage output; QString reason, device;
         if (tfm_pointwise_gpu::render(source, gpu, output, reason, device, [u] { return u && u->interrupted(); })) {
             if(u && u->interrupted()) return;
-            tfm::writeImage(d, output, r);
+            tfm::writeImage(d, output, r, tfm::legacyChannels(c));
             tfm::reportBackend(id().id(), QStringLiteral("gpu"), QString(), device);
             if (u) u->setProgress(100);
             return;
@@ -135,6 +135,6 @@ void KisFilterColorTemperature::processImpl(KisPaintDeviceSP d, const QRect &r,
         applyBand(output, y0, y1, temperature, tint, blend, preserve);
     });
     if(u && u->interrupted()) return;
-    tfm::writeImage(d, output, r);
+    tfm::writeImage(d, output, r, tfm::legacyChannels(c));
     if (u) u->setProgress(100);
 }

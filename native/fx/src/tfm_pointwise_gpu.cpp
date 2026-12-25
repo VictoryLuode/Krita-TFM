@@ -27,7 +27,7 @@ static_assert(offsetof(ShaderParameters, mode) == 136, "Pointwise shader mode la
 
 int channelCode(const Parameters &p)
 {
-    return p.channel < 0 || p.channel > 5 ? -1 : p.channel;
+    return p.channel < 0 || p.channel > 9 ? -1 : p.channel;
 }
 }
 

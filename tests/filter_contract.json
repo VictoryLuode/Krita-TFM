@@ -1,5 +1,7 @@
 {
   "tfm_bloom": {
+    "warmth": {"default": 0.0, "max": 1.0, "min": 0.0, "value_type": "number"},
+    "bloom_enabled": {"default": true, "value_type": "bool"},
     "threshold": {"default": 0.7, "max": 1.0, "min": 0.0, "value_type": "number"},
     "radius": {"default": 12.0, "max": 64.0, "min": 1.0, "value_type": "number"},
     "strength": {"default": 0.65, "max": 2.0, "min": 0.0, "value_type": "number"},
@@ -7,14 +9,17 @@
     "softness": {"default": 0.0, "max": 1.0, "min": 0.0, "value_type": "number"}
   },
   "tfm_filmgrain": {
-    "preset": {"default": "super_8", "options": ["8mm_caffenol", "8mm_home_movie", "super_8", "16mm_broadcast", "16mm_indie_cinema", "35mm_portra_400", "super_35", "70mm_cinema", "custom"], "value_type": "enum"},
+    "grain_highlights": {"default": 1.0, "max": 2.0, "min": 0.0, "value_type": "number"},
+    "grain_midtones": {"default": 1.0, "max": 2.0, "min": 0.0, "value_type": "number"},
+    "grain_shadows": {"default": 1.0, "max": 2.0, "min": 0.0, "value_type": "number"},
+    "preset": {"default": "super_8", "options": ["8mm_caffenol", "8mm_home_movie", "super_8", "16mm_broadcast", "16mm_indie_cinema", "35mm_portra_400", "super_35", "70mm_cinema", "kodak_ektar_100", "kodak_gold_200", "kodak_ultramax_400", "kodak_portra_800", "ilford_pan_f_plus_50", "kodak_tri_x_400", "ilford_hp5_plus_400", "ilford_delta_3200", "custom"], "value_type": "enum"},
     "amount": {"default": 0.18, "max": 1.0, "min": 0.0, "value_type": "number"},
     "size": {"default": 2.0, "max": 8.0, "min": 0.5, "value_type": "number"},
     "seed": {"default": 17, "max": 999, "min": 0, "value_type": "integer"},
     "monochrome": {"default": true, "value_type": "bool"}
   },
   "tfm_lens_distortion": {
-    "mode": {"default": "radial", "options": ["r", "h"], "value_type": "enum"},
+    "mode": {"default": "radial", "options": ["radial", "horizontal"], "value_type": "enum"},
     "distortion": {"default": 0.0, "max": 1.0, "min": -1.0, "value_type": "number"},
     "dispersion": {"default": 0.0, "max": 1.0, "min": 0.0, "value_type": "number"},
     "jitter": {"default": false, "value_type": "bool"},
@@ -47,6 +52,7 @@
     "iterations": {"default": 1, "max": 4, "min": 1, "value_type": "integer"}
   },
   "tfm_halation": {
+    "halation_enabled": {"default": true, "value_type": "bool"},
     "threshold": {"default": 0.75, "max": 1.0, "min": 0.0, "value_type": "number"},
     "radius": {"default": 24.0, "max": 200.0, "min": 1.0, "value_type": "number"},
     "intensity": {"default": 1.0, "max": 4.0, "min": 0.0, "value_type": "number"},
@@ -60,7 +66,25 @@
     "glow_color": {"default": "#ff4a1e", "value_type": "string"}
   },
   "tfm_lens_flare": {
+    "edge_falloff": {"default": 0.0, "max": 1.0, "min": 0.0, "value_type": "number"},
+    "glow_enabled": {"default": true, "value_type": "bool"},
+    "rings_enabled": {"default": true, "value_type": "bool"},
+    "ghosts_enabled": {"default": true, "value_type": "bool"},
+    "star_enabled": {"default": true, "value_type": "bool"},
+    "streak_enabled": {"default": true, "value_type": "bool"},
     "threshold": {"default": 0.85, "max": 1.0, "min": 0.0, "value_type": "number"},
+    "lens_model": {"default": "modern", "options": ["modern", "vintage", "anamorphic", "classic", "clean_prime", "blue_prime", "amber_scope", "silver_scope"], "value_type": "enum"},
+    "f_stop": {"default": 2.8, "max": 16.0, "min": 1.4, "value_type": "number"},
+    "star_strength": {"default": 0, "max": 4, "min": 0, "value_type": "number"},
+    "aperture_blades": {"default": 6, "max": 11, "min": 3, "value_type": "integer"},
+    "blade_rotation": {"default": 0, "max": 180, "min": 0, "value_type": "number"},
+    "halo_style": {"default": "soft", "options": ["soft", "single", "double", "prism", "hex", "arc", "vintage_rainbow", "vintage_sweep", "vintage_twin", "vintage_crescent"], "value_type": "enum"},
+    "halo_strength": {"default": 1.0, "max": 4.0, "min": 0.0, "value_type": "number"},
+    "core_glow": {"default": 1.0, "max": 3.0, "min": 0.0, "value_type": "number"},
+    "outer_glow": {"default": 1.0, "max": 3.0, "min": 0.0, "value_type": "number"},
+    "halo_size": {"default": 1.0, "max": 4.0, "min": 0.1, "value_type": "number"},
+    "ghost_strength": {"default": 1.0, "max": 4.0, "min": 0.0, "value_type": "number"},
+    "ghost_size": {"default": 1.0, "max": 4.0, "min": 0.1, "value_type": "number"},
     "length": {"default": 0.35, "max": 1.0, "min": 0.01, "value_type": "number"},
     "decay": {"default": 3.0, "max": 6.0, "min": 1.0, "value_type": "number"},
     "intensity": {"default": 1.0, "max": 4.0, "min": 0.0, "value_type": "number"},
@@ -69,6 +93,8 @@
     "blend": {"default": 1.0, "max": 1.0, "min": 0.0, "value_type": "number"}
   },
   "tfm_anamorphic_flare": {
+    "center_x": {"default": 0.5, "max": 1.0, "min": 0.0, "value_type": "number"},
+    "center_y": {"default": 0.5, "max": 1.0, "min": 0.0, "value_type": "number"},
     "threshold": {"default": 0.85, "max": 1.0, "min": 0.0, "value_type": "number"},
     "length": {"default": 0.45, "max": 1.0, "min": 0.01, "value_type": "number"},
     "decay": {"default": 0.35, "max": 2.0, "min": 0.05, "value_type": "number"},
@@ -79,6 +105,7 @@
     "blend": {"default": 1.0, "max": 1.0, "min": 0.0, "value_type": "number"}
   },
   "tfm_guided_color_match": {
+    "neutral_protection": {"default": 0.0, "max": 1.0, "min": 0.0, "value_type": "number"},
     "align_brightness": {"default": 1.0, "max": 1.0, "min": 0.0, "value_type": "number"},
     "match_strength": {"default": 1.0, "max": 1.0, "min": 0.0, "value_type": "number"},
     "chroma": {"default": 1.0, "max": 2.0, "min": 0.0, "value_type": "number"},
@@ -88,7 +115,7 @@
   },
   "tfm_background_removal": {
     "model": {"default": "BiRefNet-lite-F16.gguf", "options": ["BiRefNet-lite-F16.gguf", "BiRefNet-dynamic-F16.gguf"], "value_type": "enum"},
-    "backend": {"default": "cpu", "options": ["c", "g"], "value_type": "enum"},
+    "backend": {"default": "cpu", "options": ["cpu", "gpu"], "value_type": "enum"},
     "foreground_mode": {"default": "refined_foreground", "options": ["fast_mask", "refined_foreground"], "value_type": "enum"},
     "output_mode": {"default": "cutout", "options": ["cutout", "grayscale_mask"], "value_type": "enum"},
     "preserve_foreground": {"default": 0, "max": 100, "min": 0, "value_type": "integer"},

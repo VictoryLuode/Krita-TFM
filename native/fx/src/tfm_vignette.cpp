@@ -32,9 +32,9 @@ KisFilterConfigurationSP KisFilterVignette::defaultConfiguration(KisResourcesInt
     tfm::applyFilterDefaults(id().id(), c); return c;
 }
 
-KisConfigWidget *KisFilterVignette::createConfigurationWidget(QWidget *p, const KisPaintDeviceSP, bool) const
+KisConfigWidget *KisFilterVignette::createConfigurationWidget(QWidget *p, const KisPaintDeviceSP device, bool) const
 {
-    return new VignetteConfigurationWidget(id().id(), p);
+    return new VignetteConfigurationWidget(id().id(), p, device ? device->defaultBounds()->bounds().size() : QSize());
 }
 
 void KisFilterVignette::processImpl(KisPaintDeviceSP d, const QRect &r,

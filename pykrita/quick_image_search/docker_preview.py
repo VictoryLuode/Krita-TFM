@@ -6,7 +6,7 @@ try:
 except ImportError:
     def tr(english, chinese=None):
         return english
-from .panel_widgets import ImagePreview, PATH_ROLE
+from .panel_widgets import ImagePreview, PATH_ROLE, ENTRY_ROLE
 
 
 class PreviewExperienceMixin:
@@ -105,7 +105,31 @@ class PreviewExperienceMixin:
             action.setEnabled(ready)
             action.setToolTip(text if ready else reason)
             action.triggered.connect(lambda checked=False, choice=mode: self.import_preview_image(path, choice, target, generation, item))
+        save = menu.addAction(tr('Save to Asset Library', '保存到资产库'))
+        save.setEnabled(bool(path and dialog and not dialog.loading and dialog.error_label.isHidden() and not self.busy))
+        save.setToolTip(save.text() if save.isEnabled() else reason)
+        save.triggered.connect(lambda: self.save_preview_asset(path, generation, item))
         return menu
+
+    def save_preview_asset(self, path, generation, item):
+        if self._closing or generation != self.generation or self.grid.currentItem() is not item:
+            return
+        try:
+            from tfm.manager import assets_directory
+            from tfm.assets import store
+            from .qtcompat import QApplication
+            entry = item.data(ENTRY_ROLE) or {}
+            root = store.ensure_assets(assets_directory())
+            rel = store.import_file(root, "References", str(path))
+            target = store.image_path(root, rel)
+            source = entry.get("website_url") or entry.get("detail_url") or entry.get("source_url") or ""
+            store.annotate(target, source=source, tags=entry.get("title", ""), favorite=True)
+            for widget in QApplication.allWidgets():
+                if getattr(widget, "_root", None) == root and getattr(widget, "_browsed", None) == "References" and hasattr(widget, "_reload"):
+                    widget._reload("References", rel)
+            self.status.setText(tr("Saved to ", "已保存到 ") + rel)
+        except Exception as error:
+            self.status.setText(str(error))
 
     def show_preview_menu(self, position):
         dialog = self.preview_dialog

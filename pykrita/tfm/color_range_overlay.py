@@ -15,11 +15,13 @@ class ColorRangeOverlay(QWidget):
         self._view_state = None
         self._mask_state = None
         self._phase = 0
+        self.sample_callback = None
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setGeometry(canvas.rect())
         self.canvas.installEventFilter(self)
         self.view.installEventFilter(self)
+        self._closing = False
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.sync_geometry)
@@ -47,7 +49,7 @@ class ColorRangeOverlay(QWidget):
 
     def sync_geometry(self):
         try:
-            if self.canvas is None or self.view.document() != self.document or not self.canvas.isVisible() or not self.is_active():
+            if self._closing or self.canvas is None or self.view.document() != self.document or not self.canvas.isVisible() or not self.is_active():
                 self.timer.stop()
                 self.hide()
                 return
@@ -68,7 +70,7 @@ class ColorRangeOverlay(QWidget):
                 changed = True
             if changed:
                 self.update()
-            if self.mode == 'selection' and self.isVisible():
+            if self.isVisible():
                 self.timer.start(100)
         except RuntimeError:
             self.timer.stop()
@@ -84,6 +86,18 @@ class ColorRangeOverlay(QWidget):
             if event_type in (resize, move, show, hide):
                 self.sync_geometry()
         return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event):
+        if self.sample_callback and event.button() == Qt.MouseButton.LeftButton and self.is_active():
+            inverse, ok = self.view.flakeToCanvasTransform().inverted()
+            if ok:
+                from math import floor
+                pos = event.localPos() if hasattr(event, "localPos") else event.position()
+                point = self.view.flakeToImageTransform().map(inverse.map(pos))
+                self.sample_callback(floor(point.x()), floor(point.y()), event.modifiers())
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event):
         if self.image.isNull():
@@ -102,6 +116,9 @@ class ColorRangeOverlay(QWidget):
             self.hide()
 
     def closeEvent(self, event):
+        self._closing = True
+        self.timer.stop()
+        self.sample_callback = None
         try:
             self.canvas.removeEventFilter(self)
             self.view.removeEventFilter(self)

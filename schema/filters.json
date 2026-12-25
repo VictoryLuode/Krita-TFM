@@ -51,6 +51,20 @@
           "max": 1.0,
           "default": 0.0,
           "value_type": "number"
+        },
+        {
+          "key": "warmth",
+          "label": "Lens warmth",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "value_type": "number"
+        },
+        {
+          "key": "bloom_enabled",
+          "label": "Enable bloom",
+          "default": true,
+          "value_type": "bool"
         }
       ],
       "aliases": [
@@ -64,7 +78,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -72,7 +89,7 @@
     {
       "id": "tfm_filmgrain",
       "label": "Film Grain",
-      "description": "Procedural monochrome grain for film texture.",
+      "description": "Procedural monochrome or color grain for film texture.",
       "category": "Artistic",
       "settings": [
         {
@@ -113,6 +130,38 @@
               "70 mm Cinema"
             ],
             [
+              "kodak_ektar_100",
+              "Kodak Ektar 100"
+            ],
+            [
+              "kodak_gold_200",
+              "Kodak Gold 200"
+            ],
+            [
+              "kodak_ultramax_400",
+              "Kodak UltraMax 400"
+            ],
+            [
+              "kodak_portra_800",
+              "Kodak Portra 800"
+            ],
+            [
+              "ilford_pan_f_plus_50",
+              "Ilford Pan F Plus 50"
+            ],
+            [
+              "kodak_tri_x_400",
+              "Kodak Tri-X 400"
+            ],
+            [
+              "ilford_hp5_plus_400",
+              "Ilford HP5 Plus 400"
+            ],
+            [
+              "ilford_delta_3200",
+              "Ilford Delta 3200"
+            ],
+            [
               "custom",
               "Custom"
             ]
@@ -150,6 +199,30 @@
           "label": "Monochrome",
           "default": true,
           "value_type": "bool"
+        },
+        {
+          "key": "grain_shadows",
+          "label": "Shadows grain",
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "grain_midtones",
+          "label": "Midtones grain",
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "grain_highlights",
+          "label": "Highlights grain",
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "value_type": "number"
         }
       ],
       "aliases": [
@@ -163,7 +236,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -224,7 +300,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -311,7 +390,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -366,7 +448,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -421,7 +506,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -464,7 +552,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -475,6 +566,12 @@
       "description": "Film-base red fringe: soft-gated highlights with wider red / narrower blue scatter into dark edges.",
       "category": "Artistic",
       "settings": [
+        {
+          "key": "halation_enabled",
+          "label": "Enable halation",
+          "default": true,
+          "value_type": "bool"
+        },
         {
           "key": "threshold",
           "label": "Threshold",
@@ -580,7 +677,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -588,7 +688,7 @@
     {
       "id": "tfm_lens_flare",
       "label": "Lens Flare",
-      "description": "Ghost flare from the brightest highlights, with dispersion along the flare axis.",
+      "description": "Ghosts and halos from automatically detected highlights or manually placed lights.",
       "category": "Artistic",
       "settings": [
         {
@@ -597,6 +697,205 @@
           "min": 0.0,
           "max": 1.0,
           "default": 0.85,
+          "value_type": "number"
+        },
+        {
+          "key": "lens_model",
+          "label": "Lens Style",
+          "default": "modern",
+          "options": [
+            [
+              "modern",
+              "Modern spherical"
+            ],
+            [
+              "vintage",
+              "Vintage spherical"
+            ],
+            [
+              "anamorphic",
+              "Anamorphic cinema"
+            ],
+            [
+              "classic",
+              "Classic (previous version)"
+            ],
+            [
+              "clean_prime",
+              "Clean low-flare prime"
+            ],
+            [
+              "blue_prime",
+              "Blue-coated prime"
+            ],
+            [
+              "amber_scope",
+              "Amber anamorphic"
+            ],
+            [
+              "silver_scope",
+              "Silver anamorphic"
+            ]
+          ],
+          "value_type": "enum"
+        },
+        {
+          "key": "f_stop",
+          "label": "Aperture (f-stop)",
+          "min": 1.4,
+          "max": 16.0,
+          "default": 2.8,
+          "value_type": "number"
+        },
+        {
+          "key": "star_strength",
+          "label": "Starburst Strength",
+          "min": 0,
+          "max": 4,
+          "default": 0,
+          "value_type": "number"
+        },
+        {
+          "key": "aperture_blades",
+          "type": "integer",
+          "label": "Aperture Blades",
+          "min": 3,
+          "max": 11,
+          "default": 6,
+          "value_type": "integer"
+        },
+        {
+          "key": "blade_rotation",
+          "label": "Starburst Rotation (degrees)",
+          "min": 0,
+          "max": 180,
+          "default": 0,
+          "value_type": "number"
+        },
+        {
+          "key": "glow_enabled",
+          "label": "Glow",
+          "default": true,
+          "value_type": "bool"
+        },
+        {
+          "key": "rings_enabled",
+          "label": "Rings",
+          "default": true,
+          "value_type": "bool"
+        },
+        {
+          "key": "ghosts_enabled",
+          "label": "Ghosts",
+          "default": true,
+          "value_type": "bool"
+        },
+        {
+          "key": "star_enabled",
+          "label": "Starburst",
+          "default": true,
+          "value_type": "bool"
+        },
+        {
+          "key": "streak_enabled",
+          "label": "Lens streak",
+          "default": true,
+          "value_type": "bool"
+        },
+        {
+          "key": "halo_style",
+          "label": "Halo Style",
+          "default": "soft",
+          "options": [
+            [
+              "soft",
+              "Soft glow"
+            ],
+            [
+              "single",
+              "Single ring"
+            ],
+            [
+              "double",
+              "Double ring"
+            ],
+            [
+              "prism",
+              "Prismatic ring"
+            ],
+            [
+              "hex",
+              "Hexagonal aperture"
+            ],
+            [
+              "arc",
+              "Crescent arc"
+            ],
+            [
+              "vintage_rainbow",
+              "Vintage rainbow ring"
+            ],
+            [
+              "vintage_sweep",
+              "Vintage sweeping arc"
+            ],
+            [
+              "vintage_twin",
+              "Vintage double rainbow"
+            ],
+            [
+              "vintage_crescent",
+              "Vintage rose crescent"
+            ]
+          ],
+          "value_type": "enum"
+        },
+        {
+          "key": "halo_strength",
+          "label": "Halo Strength",
+          "min": 0.0,
+          "max": 4.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "core_glow",
+          "label": "Core Glow",
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "outer_glow",
+          "label": "Outer Glow",
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "halo_size",
+          "label": "Halo Size",
+          "min": 0.1,
+          "max": 4.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "ghost_strength",
+          "label": "Ghost Strength",
+          "min": 0.0,
+          "max": 4.0,
+          "default": 1.0,
+          "value_type": "number"
+        },
+        {
+          "key": "ghost_size",
+          "label": "Ghost Size",
+          "min": 0.1,
+          "max": 4.0,
+          "default": 1.0,
           "value_type": "number"
         },
         {
@@ -648,6 +947,14 @@
           "max": 1.0,
           "default": 1.0,
           "value_type": "number"
+        },
+        {
+          "key": "edge_falloff",
+          "label": "Edge light falloff",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "value_type": "number"
         }
       ],
       "aliases": [
@@ -661,7 +968,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -669,11 +979,29 @@
     {
       "id": "tfm_anamorphic_flare",
       "label": "Anamorphic Flare",
-      "description": "Horizontal anamorphic streak from the brightest highlights.",
+      "description": "Horizontal anamorphic streak with a draggable center.",
       "category": "Artistic",
       "settings": [
         {
+          "key": "center_x",
+          "label": "Center X",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.5,
+          "value_type": "number"
+        },
+        {
+          "key": "center_y",
+          "label": "Center Y",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.5,
+          "value_type": "number"
+        },
+        {
           "key": "threshold",
+          "catalog": false,
+          "editable": false,
           "label": "Threshold",
           "min": 0.0,
           "max": 1.0,
@@ -722,6 +1050,8 @@
         },
         {
           "key": "sources",
+          "catalog": false,
+          "editable": false,
           "label": "Light Sources",
           "type": "integer",
           "min": 1,
@@ -750,7 +1080,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -808,6 +1141,14 @@
           "max": 1.0,
           "default": 0.35,
           "value_type": "number"
+        },
+        {
+          "key": "neutral_protection",
+          "label": "Protect neutrals",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "value_type": "number"
         }
       ],
       "aliases": [
@@ -821,7 +1162,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }
@@ -1028,7 +1372,10 @@
           "F32"
         ],
         "vulkan": [
-          "U8"
+          "U8",
+          "U16",
+          "F16",
+          "F32"
         ],
         "model_backend": false
       }

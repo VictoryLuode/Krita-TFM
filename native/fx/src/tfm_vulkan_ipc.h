@@ -15,6 +15,7 @@ inline constexpr std::uint32_t kHello = 0;
 inline constexpr std::uint32_t kDispatch = 1;
 inline constexpr std::uint32_t kShutdown = 2;
 inline constexpr std::uint32_t kResult = 3;
+inline constexpr std::uint32_t kBloomDiffusion = 4;
 
 template <typename Io>
 bool transferAll(Io io, void *data, std::size_t size)
